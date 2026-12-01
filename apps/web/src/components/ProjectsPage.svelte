@@ -3615,11 +3615,11 @@ async function answer(requestId: string, answers: string[][]) {
 					>
 						<TriangleAlert size={16} class="shrink-0 text-amber-300" />
 						<p class="min-w-0 flex-1">
-							Connected, but no models are configured in OpenCode. Add a
-							provider (for example, run <code
+							Connected to OpenCode, but no models are configured. Run <code
 								class="rounded bg-black/30 px-1 py-0.5 text-xs"
 								>opencode auth login</code
-							>), then restart the daemon.
+							> to configure an upstream model provider (separate from local HTTP
+							server auth), then restart the daemon.
 						</p>
 						<Button variant="outline" size="sm" onclick={reloadModels}
 							><RefreshCw size={13} />Reload models</Button

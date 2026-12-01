@@ -820,6 +820,7 @@ export const daemon = {
 				version: string | null;
 				status: string;
 				authenticated: boolean;
+				error?: string | null;
 				capabilities: string[];
 			}>
 		>("/api/providers"),
@@ -848,6 +849,7 @@ export const daemon = {
 				version: string | null;
 				status: string;
 				authenticated: boolean;
+				error?: string | null;
 				capabilities: string[];
 			}>
 		>("/api/providers/refresh-all", { method: "POST" }),
@@ -895,6 +897,7 @@ export const daemon = {
 			launched: boolean;
 			connected: boolean;
 			configured?: boolean;
+			error?: string | null;
 			command?: string[];
 		}>(`/api/providers/${id}/connect`, { method: "POST" }),
 	disconnectProvider: (id: string) =>

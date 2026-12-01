@@ -42,7 +42,7 @@ Loom brings task branches together in a separate integration workspace, runs you
 
 ### Chat with the runtime you want
 
-OpenCode is the primary runtime for chat and task execution. Loom also connects supported local CLIs — Claude Code, Codex CLI and Antigravity CLI — for chat. Pick a provider, model, custom agent and thinking mode per message, and switch mid-conversation.
+OpenCode is the primary runtime for task execution and chat session management (required even when routing chat turns to connected local CLIs — Claude Code, Codex CLI, and Antigravity CLI). Pick a provider, model, custom agent and thinking mode per message, and switch mid-conversation.
 
 ### Keep the whole process in one view
 

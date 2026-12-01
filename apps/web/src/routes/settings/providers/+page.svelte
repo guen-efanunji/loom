@@ -544,6 +544,10 @@
 				toast.success(`${provider.name} connection started`);
 				return;
 			}
+			if (provider.providerId === "opencode" && result.error) {
+				toast.error(result.error);
+				return;
+			}
 			if (result.command) {
 				const command = Array.isArray(result.command)
 					? result.command.join(" ")
@@ -861,6 +865,32 @@
 															class="size-3"
 														/>Available{:else}<X class="size-3" />Not installed{/if}
 												</p>
+												{#if provider.providerId === "opencode"}
+													<p class="mt-1 text-xs text-neutral-500">
+														Required for chat session management and task
+														execution. <code
+															class="rounded bg-white/[0.06] px-1 py-0.5 text-[11px]"
+															>opencode auth login</code
+														>
+														configures upstream model providers; Loom
+														authenticates to OpenCode's local HTTP server
+														separately via
+														<code
+															class="rounded bg-white/[0.06] px-1 py-0.5 text-[11px]"
+															>service.json</code
+														>
+														or
+														<code
+															class="rounded bg-white/[0.06] px-1 py-0.5 text-[11px]"
+															>OPENCODE_SERVER_PASSWORD</code
+														>.
+													</p>
+												{/if}
+												{#if provider.error && provider.status !== "connected"}
+													<p class="mt-1 text-xs text-amber-300">
+														{provider.error}
+													</p>
+												{/if}
 											</div>
 										</div>
 										<Button

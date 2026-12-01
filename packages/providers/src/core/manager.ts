@@ -95,7 +95,8 @@ export class ProviderManager {
 				executablePath: detection.executablePath ?? null,
 				version: detection.version ?? null,
 				authenticated: auth.authenticated,
-				error: detection.error,
+				error:
+					detection.error ?? (auth.authenticated ? undefined : auth.message),
 			});
 			await this.emit({ type: "provider.detected", providerId, connection });
 			if (connection.status === "connected" && options.refreshModels)

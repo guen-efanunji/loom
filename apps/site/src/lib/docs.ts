@@ -141,7 +141,7 @@ export const docs: Doc[] = [
 				id: "runtime",
 				title: "Install and configure OpenCode",
 				paragraphs: [
-					"OpenCode is Loom's primary runtime for workspace chat and agent task execution. Install the OpenCode executable from its official documentation, launch it once, connect a model provider, and verify a simple prompt before starting a Loom task.",
+					"OpenCode is Loom's primary runtime for workspace chat and agent task execution. Loom also uses OpenCode to create and store chat sessions even when you send messages to another connected CLI (such as Antigravity CLI, Claude Code, or Codex). Install the OpenCode executable from its official documentation, launch it once, connect a model provider, and verify a simple prompt before starting a Loom task.",
 					"Loom discovers opencode (opencode.exe on Windows) on PATH. If you use a custom executable location, set OPENCODE_BIN to its absolute path. Native Windows executable installs are recommended over .cmd wrappers.",
 				],
 				links: [
@@ -155,8 +155,8 @@ export const docs: Doc[] = [
 				id: "server",
 				title: "How Loom connects",
 				paragraphs: [
-					"Loom checks the OpenCode server at 127.0.0.1:4096. It reuses a healthy server or starts opencode serve bound to loopback. A server started by Loom is stopped with Loom; an existing external server remains yours to manage.",
-					"Keep this port local. If another application is using it, resolve that conflict before starting Loom. Run loom doctor to check executable discovery.",
+					"Loom discovers a running OpenCode service from OpenCode's private service.json registration (falling back to opencode service status or 127.0.0.1:4096) and starts opencode serve bound to loopback when needed. When service.json or OPENCODE_SERVER_PASSWORD provides a server password, Loom passes it as HTTP Basic Auth on all OpenCode API and event-stream requests. A server started by Loom is stopped with Loom; an existing external server remains yours to manage.",
+					"Note that opencode auth login configures an upstream model provider inside OpenCode; it does not authenticate Loom to OpenCode's local HTTP server. Keep the OpenCode port local and run loom doctor to check executable discovery.",
 				],
 				code: "opencode --version\nloom doctor",
 			},
@@ -164,7 +164,7 @@ export const docs: Doc[] = [
 				id: "providers",
 				title: "Other chat providers",
 				paragraphs: [
-					"For chat, Loom can also use connected Claude Code, Codex CLI, and Antigravity CLI runtimes. Install and authenticate each CLI from its own provider settings. These options do not replace OpenCode for Loom's built-in task orchestration. Provider availability depends on the installed CLI, authentication state, and model catalog.",
+					"For chat, Loom can also use connected Claude Code, Codex CLI, and Antigravity CLI runtimes. Install and authenticate each CLI from its own provider settings. These options do not replace OpenCode for chat session creation/storage or Loom's built-in task orchestration, so OpenCode must still be reachable. Provider availability depends on the installed CLI, authentication state, and model catalog.",
 					"Loom does not include model credits. Usage follows the terms and pricing of the provider selected for each message. Thinking controls and usage metadata vary by provider; token usage appears only when a provider reports it.",
 				],
 			},
@@ -537,7 +537,7 @@ export const docs: Doc[] = [
 				id: "provider-maintenance",
 				title: "Connect and update local providers",
 				paragraphs: [
-					"Open Settings → Providers to check whether a supported CLI is installed and authenticated. Select Connect to start its authentication flow; if the browser cannot launch it, use the command shown on that page in a terminal. OpenCode uses `opencode auth login`.",
+					"Open Settings → Providers to check whether a supported CLI is installed and authenticated. Select Connect to start its authentication flow; if the browser cannot launch it, use the command shown on that page in a terminal. For OpenCode, `opencode auth login` configures an upstream model provider integration — Loom authenticates to OpenCode's local HTTP server separately using `service.json` or `OPENCODE_SERVER_PASSWORD`.",
 					"Use Check now to compare installed CLI versions with their latest releases. Automatic checks can be turned off. When Loom supports the provider's update flow, use Update in Loom; otherwise copy and run the official update command shown beside that provider.",
 				],
 			},

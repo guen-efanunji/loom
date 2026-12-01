@@ -83,4 +83,30 @@ describe("OpenCode provider adapter", () => {
 			metadata: { modelId: "opencode/glm-5.3-flash-free" },
 		});
 	});
+
+	test("clarifies local HTTP server auth vs opencode auth login on 401", async () => {
+		const runtime = new OpenCodeHttpRuntime({
+			baseUrl: "http://127.0.0.1:49374",
+			fetcher: async () =>
+				Response.json(
+					{ _tag: "UnauthorizedError", message: "Authentication required" },
+					{ status: 401 },
+				),
+		});
+		const adapter = new OpenCodeProviderAdapter({
+			manager: {
+				discover: async () => true,
+				start: async () => {},
+				health: async () => true,
+				stop: async () => {},
+			},
+			runtime,
+		});
+
+		const status = await adapter.getAuthStatus();
+		expect(status.authenticated).toBe(false);
+		expect(status.message).toContain("local HTTP server");
+		expect(status.message).toContain("OPENCODE_SERVER_PASSWORD");
+		expect(status.message).toContain("opencode auth login");
+	});
 });

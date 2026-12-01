@@ -108,6 +108,15 @@ export function unwrapOpenCodeEnvelope<T>(body: unknown): T {
 }
 
 /**
+ * OpenCode pages `GET /session/:id/message` with a default page size of 50 rows
+ * (the schema caps a page at 200). Reading it once therefore silently dropped
+ * the oldest turns of any chat longer than a page; history reads walk the
+ * cursor instead.
+ */
+const SESSION_MESSAGES_PAGE_SIZE = 200;
+const SESSION_MESSAGES_MAX_PAGES = 50;
+
+/**
  * Guard for endpoints that must answer with a list. Old gateway versions
  * surfaced non-array bodies through generic array methods and crashed with a
  * cryptic `X.flatMap is not a function`; fail loudly with the endpoint instead.
@@ -363,6 +372,11 @@ export type AgentRuntime = {
 	abort(sessionId: string): Promise<void>;
 	deleteSession?(sessionId: string): Promise<void>;
 	getDiff(sessionId: string): Promise<unknown>;
+	/**
+	 * Complete session timeline, oldest first. Runtimes that page their history
+	 * implement this so callers never rebuild a chat from the newest page alone.
+	 */
+	listMessages?(sessionId: string, directory?: string): Promise<unknown[]>;
 };
 
 export type ProcessHandle = {
@@ -425,18 +439,79 @@ function openCodeServerUrl(info: unknown): string | null {
 
 type OpenCodeService = z.infer<typeof registeredServiceSchema>;
 
+type DiscoverServiceOptions = {
+	platform?: NodeJS.Platform;
+	verifyWindowsAcl?: (filePath: string) => Promise<boolean>;
+};
+
+async function verifyWindowsServiceFileAcl(filePath: string): Promise<boolean> {
+	const powershell = process.env.SystemRoot
+		? join(
+				process.env.SystemRoot,
+				"System32",
+				"WindowsPowerShell",
+				"v1.0",
+				"powershell.exe",
+			)
+		: "powershell.exe";
+	// Check every Allow ACE against SIDs so localized Windows editions match
+	// SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), and the current user.
+	const script = [
+		"$ErrorActionPreference = 'Stop'",
+		"$acl = Get-Acl -LiteralPath $env:LOOM_ACL_TARGET",
+		"$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+		"$allowed = @($me, 'S-1-5-18', 'S-1-5-32-544')",
+		"foreach ($rule in $acl.Access) {",
+		"  if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }",
+		"  $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value",
+		"  if ($allowed -notcontains $sid) { exit 1 }",
+		"}",
+		"exit 0",
+	].join("; ");
+	try {
+		await execFile(
+			powershell,
+			["-NoProfile", "-NonInteractive", "-Command", script],
+			{
+				env: { ...process.env, LOOM_ACL_TARGET: filePath },
+				timeout: 5_000,
+				windowsHide: true,
+			},
+		);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function isPrivateServiceRegistration(
+	registrationPath: string,
+	options: DiscoverServiceOptions = {},
+): Promise<boolean> {
+	const permissions = await stat(registrationPath);
+	if (!permissions.isFile()) return false;
+	const platform = options.platform ?? process.platform;
+	if (platform === "win32") {
+		return options.verifyWindowsAcl
+			? options.verifyWindowsAcl(registrationPath)
+			: verifyWindowsServiceFileAcl(registrationPath);
+	}
+	return (permissions.mode & 0o077) === 0;
+}
+
 export async function discoverService(
 	executable?: string | null,
 	stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
+	options: DiscoverServiceOptions = {},
 ): Promise<OpenCodeService | null> {
 	const registrationPath = join(stateHome, "opencode", "service.json");
 	try {
-		const permissions = await stat(registrationPath);
-		if ((permissions.mode & 0o077) !== 0) return null;
-		const registration = registeredServiceSchema.safeParse(
-			JSON.parse(await readFile(registrationPath, "utf8")),
-		);
-		if (registration.success) return registration.data;
+		if (await isPrivateServiceRegistration(registrationPath, options)) {
+			const registration = registeredServiceSchema.safeParse(
+				JSON.parse(await readFile(registrationPath, "utf8")),
+			);
+			if (registration.success) return registration.data;
+		}
 	} catch {}
 
 	const command = executable ?? (await discoverExecutable());
@@ -445,6 +520,7 @@ export async function discoverService(
 		const result = await execFile(command, ["service", "status"], {
 			env: process.env,
 			timeout: 2_000,
+			windowsHide: true,
 		});
 		const url = result.stdout
 			.trim()
@@ -475,12 +551,40 @@ function parseJson<T>(
 	return result.data;
 }
 
+async function resolveOpenCodeEndpoint(input: {
+	discoverService: () => Promise<OpenCodeService | null>;
+	fetcher: Fetcher;
+}): Promise<{ baseUrl: string; servicePassword?: string } | null> {
+	const service = await input.discoverService();
+	if (service) {
+		return {
+			baseUrl: service.url.replace(/\/$/, ""),
+			servicePassword: service.password,
+		};
+	}
+	for (let port = 4096; port <= 4105; port += 1) {
+		const candidate = openCodeBaseUrl(port);
+		try {
+			const response = await input.fetcher(`${candidate}/api/info`, {
+				headers: authHeaders(),
+				signal: AbortSignal.timeout(750),
+			});
+			if (!response.ok) continue;
+			if (openCodeServerUrl(await response.json())) {
+				return { baseUrl: candidate };
+			}
+		} catch {}
+	}
+	return null;
+}
+
 export function createProcessRunner(): ProcessRunner {
 	return (command, args, options) =>
 		spawn(command, [...args], {
 			detached: false,
 			env: options.env,
 			stdio: "ignore",
+			windowsHide: true,
 		});
 }
 
@@ -519,6 +623,7 @@ export class OpenCodeServerManager implements OpenCodeManager {
 	private readonly fetcher: Fetcher;
 	private readonly processRunner: ProcessRunner;
 	private readonly discoverer: () => Promise<string | null>;
+	private readonly serviceDiscoverer: () => Promise<OpenCodeService | null>;
 	private process: ProcessHandle | null = null;
 	private baseUrlResolution: Promise<void> | null = null;
 	private readonly discoverService: boolean;
@@ -533,6 +638,8 @@ export class OpenCodeServerManager implements OpenCodeManager {
 			fetcher?: Fetcher;
 			processRunner?: ProcessRunner;
 			discoverer?: () => Promise<string | null>;
+			stateHome?: string;
+			discoverService?: () => Promise<OpenCodeService | null>;
 		} = {},
 	) {
 		this.executable = options.executable ?? null;
@@ -542,37 +649,37 @@ export class OpenCodeServerManager implements OpenCodeManager {
 		this.fetcher = options.fetcher ?? fetch;
 		this.processRunner = options.processRunner ?? createProcessRunner();
 		this.discoverer = options.discoverer ?? (() => discoverExecutable());
+		this.serviceDiscoverer =
+			options.discoverService ??
+			(() => discoverService(this.executable, options.stateHome));
 		this.discoverService =
-			options.baseUrl === undefined && options.fetcher === undefined;
+			options.discoverService !== undefined ||
+			options.stateHome !== undefined ||
+			(options.baseUrl === undefined && options.fetcher === undefined);
 	}
 
 	async discover(): Promise<boolean> {
 		return (this.executable ?? (await this.discoverer())) !== null;
 	}
 
+	private resetDiscovery(): void {
+		if (!this.discoverService) return;
+		this.baseUrlResolution = null;
+		this.baseUrl = openCodeBaseUrl();
+		this.servicePassword = undefined;
+	}
+
 	private resolveBaseUrl(): Promise<void> {
 		if (this.baseUrlResolution) return this.baseUrlResolution;
 		this.baseUrlResolution = (async () => {
 			if (!this.discoverService || this.baseUrl !== openCodeBaseUrl()) return;
-			const service = await discoverService(this.executable);
-			if (service) {
-				this.baseUrl = service.url.replace(/\/$/, "");
-				this.servicePassword = service.password;
-				return;
-			}
-			for (let port = 4096; port <= 4105; port += 1) {
-				const candidate = openCodeBaseUrl(port);
-				try {
-					const response = await this.fetcher(`${candidate}/api/info`, {
-						headers: authHeaders(undefined, this.servicePassword),
-						signal: AbortSignal.timeout(750),
-					});
-					if (!response.ok) continue;
-					if (openCodeServerUrl(await response.json())) {
-						this.baseUrl = candidate;
-						return;
-					}
-				} catch {}
+			const resolved = await resolveOpenCodeEndpoint({
+				discoverService: this.serviceDiscoverer,
+				fetcher: this.fetcher,
+			});
+			if (resolved) {
+				this.baseUrl = resolved.baseUrl;
+				this.servicePassword = resolved.servicePassword;
 			}
 		})();
 		return this.baseUrlResolution;
@@ -580,20 +687,34 @@ export class OpenCodeServerManager implements OpenCodeManager {
 
 	async health(): Promise<boolean> {
 		await this.resolveBaseUrl();
-		try {
-			const response = await this.fetcher(`${this.baseUrl}/api/info`, {
+		const check = () =>
+			this.fetcher(`${this.baseUrl}/api/info`, {
 				headers: authHeaders(undefined, this.servicePassword),
 				signal: AbortSignal.timeout(3_000),
 			});
-			// A 401 means an OpenCode server is answering but demands auth
-			// (e.g. `opencode` not logged in yet). Alive: spawning more
-			// servers or waiting for "healthy" can never fix auth, so callers
-			// must stop reviving and surface the login requirement instead.
+		try {
+			let response = await check();
+			if (response.status === 401 && this.discoverService) {
+				const previousPassword = this.servicePassword;
+				const previousBaseUrl = this.baseUrl;
+				this.resetDiscovery();
+				await this.resolveBaseUrl();
+				if (
+					this.servicePassword !== previousPassword ||
+					this.baseUrl !== previousBaseUrl
+				) {
+					response = await check();
+				}
+			}
+			// A 401 means an OpenCode server is answering but demands auth.
+			// Alive: spawning more servers or waiting for "healthy" can never fix
+			// auth, so callers must stop reviving and surface the error instead.
 			if (response.status === 401) return true;
 			if (!response.ok) return false;
 			const info = await response.json();
 			return openCodeServerUrl(info) !== null;
 		} catch {
+			this.resetDiscovery();
 			return false;
 		}
 	}
@@ -657,6 +778,7 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 	private readonly fetcher: Fetcher;
 	private readonly ensureServer?: () => Promise<void>;
 	private readonly discoverService: boolean;
+	private readonly serviceDiscoverer: () => Promise<OpenCodeService | null>;
 	private servicePassword: string | undefined;
 	private baseUrlResolution: Promise<void> | null = null;
 	private readonly directories = new Map<string, string>();
@@ -684,6 +806,8 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 			baseUrl?: string;
 			fetcher?: Fetcher;
 			idleTimeoutMs?: number;
+			stateHome?: string;
+			discoverService?: () => Promise<OpenCodeService | null>;
 			/**
 			 * Bring the OpenCode server back when the HTTP gateway becomes
 			 * unreachable (for example after a crash). Called at most once per
@@ -698,34 +822,35 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 		this.fetcher = options.fetcher ?? fetch;
 		this.ensureServer = options.ensureServer;
 		this.onSessionActivity = options.onSessionActivity;
+		this.serviceDiscoverer =
+			options.discoverService ??
+			(() => discoverService(null, options.stateHome));
 		this.discoverService =
-			options.baseUrl === undefined && options.fetcher === undefined;
+			options.discoverService !== undefined ||
+			options.stateHome !== undefined ||
+			(options.baseUrl === undefined && options.fetcher === undefined);
 		this.idleTimeoutMs = options.idleTimeoutMs ?? 15_000;
 		if (this.onSessionActivity) this.ensureEventStream();
+	}
+
+	private resetDiscovery(): void {
+		if (!this.discoverService) return;
+		this.baseUrlResolution = null;
+		this.baseUrl = openCodeBaseUrl();
+		this.servicePassword = undefined;
 	}
 
 	private resolveBaseUrl(): Promise<void> {
 		if (this.baseUrlResolution) return this.baseUrlResolution;
 		this.baseUrlResolution = (async () => {
 			if (!this.discoverService || this.baseUrl !== openCodeBaseUrl()) return;
-			const service = await discoverService();
-			if (service) {
-				this.baseUrl = service.url.replace(/\/$/, "");
-				this.servicePassword = service.password;
-				return;
-			}
-			for (let port = 4096; port <= 4105; port += 1) {
-				const candidate = openCodeBaseUrl(port);
-				try {
-					const response = await this.fetcher(`${candidate}/api/info`, {
-						headers: authHeaders(undefined, this.servicePassword),
-						signal: AbortSignal.timeout(750),
-					});
-					if (response.ok && openCodeServerUrl(await response.json())) {
-						this.baseUrl = candidate;
-						return;
-					}
-				} catch {}
+			const resolved = await resolveOpenCodeEndpoint({
+				discoverService: this.serviceDiscoverer,
+				fetcher: this.fetcher,
+			});
+			if (resolved) {
+				this.baseUrl = resolved.baseUrl;
+				this.servicePassword = resolved.servicePassword;
 			}
 		})();
 		return this.baseUrlResolution;
@@ -761,8 +886,10 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 					headers,
 					signal: controller.signal,
 				});
-				if (!response.ok || !response.body)
+				if (!response.ok || !response.body) {
+					if (response.status === 401) this.resetDiscovery();
 					throw new Error(`event stream: HTTP ${response.status}`);
+				}
 				this.eventStreamBackoffMs = 1_000;
 				const reader = response.body.getReader();
 				const decoder = new TextDecoder();
@@ -779,6 +906,7 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 				}
 			} catch {
 				if (controller.signal.aborted) return;
+				this.resetDiscovery();
 			}
 			await new Promise((resolve) =>
 				setTimeout(resolve, this.eventStreamBackoffMs),
@@ -866,7 +994,7 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 		path: string,
 		init: RequestInit = {},
 		directory?: string,
-		requestOptions?: { timeoutMs?: number },
+		requestOptions?: { timeoutMs?: number; includeCursor?: boolean },
 	): Promise<T> {
 		const apiPath = path.startsWith("/api/") ? path : `/api${path}`;
 		const sessionId = apiPath.match(/^\/api\/session\/([^/?]+)/)?.[1];
@@ -913,6 +1041,7 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 			await this.resolveBaseUrl();
 			response = await send();
 		} catch (error) {
+			if (this.isServerUnreachable(error)) this.resetDiscovery();
 			if (
 				this.isServerUnreachable(error) &&
 				this.ensureServer &&
@@ -921,6 +1050,7 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 				this.lastServerEnsureAt = Date.now();
 				try {
 					await this.ensureServer();
+					await this.resolveBaseUrl();
 					response = await send();
 				} catch (retryError) {
 					throw new OpenCodeError(
@@ -939,6 +1069,28 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 						reason: this.describeFetchFailure(error, timeoutMs),
 					},
 				);
+			}
+		}
+		if (response.status === 401 && this.discoverService) {
+			const previousPassword = this.servicePassword;
+			const previousBaseUrl = this.baseUrl;
+			this.resetDiscovery();
+			await this.resolveBaseUrl();
+			if (
+				this.servicePassword !== previousPassword ||
+				this.baseUrl !== previousBaseUrl
+			) {
+				try {
+					response = await send();
+				} catch (error) {
+					throw new OpenCodeError(
+						"HTTP_ERROR",
+						"Unable to reach OpenCode server",
+						{
+							reason: this.describeFetchFailure(error, timeoutMs),
+						},
+					);
+				}
 			}
 		}
 		if (!response.ok) {
@@ -969,7 +1121,22 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 			);
 		}
 		if (response.status === 204) return undefined as T;
-		const rawBody = unwrapOpenCodeEnvelope<T>(await response.json());
+		const payload: unknown = await response.json();
+		// Paginated callers need the `{ data, cursor }` envelope intact; the
+		// default unwrap drops the cursor and with it every older page.
+		if (requestOptions?.includeCursor) {
+			const envelope =
+				payload !== null &&
+				typeof payload === "object" &&
+				!Array.isArray(payload)
+					? (payload as { data?: unknown; cursor?: unknown })
+					: undefined;
+			return {
+				data: withMessageShim<unknown>(envelope ? envelope.data : payload),
+				cursor: envelope?.cursor,
+			} as T;
+		}
+		const rawBody = unwrapOpenCodeEnvelope<T>(payload);
 		const body = withDirectoryAlias<T>(rawBody);
 		// Sessions created through the generic request helper (chat creation)
 		// skip createSession, so seed the directory map here: later
@@ -1375,6 +1542,54 @@ export class OpenCodeHttpRuntime implements AgentRuntime {
 		return this.request(`/session/${encodeURIComponent(sessionId)}/diff`, {
 			method: "GET",
 		});
+	}
+
+	/**
+	 * Read a whole session timeline. The gateway defaults to the newest 50 rows
+	 * (service rows like `idle` included), so a single read loses older turns;
+	 * walk `cursor.next` from the oldest row and de-duplicate by id in case the
+	 * session changes between pages.
+	 */
+	async listMessages(
+		sessionId: string,
+		directory?: string,
+	): Promise<unknown[]> {
+		const messages: unknown[] = [];
+		const seen = new Set<string>();
+		let cursor: string | undefined;
+		for (let page = 0; page < SESSION_MESSAGES_MAX_PAGES; page += 1) {
+			const query = new URLSearchParams({
+				limit: String(SESSION_MESSAGES_PAGE_SIZE),
+			});
+			// The gateway rejects `order` alongside a cursor; the cursor carries it.
+			if (cursor) query.set("cursor", cursor);
+			else query.set("order", "asc");
+			const result = await this.request<
+				{ data?: unknown[]; cursor?: { next?: string } } | unknown[]
+			>(
+				`/session/${encodeURIComponent(sessionId)}/message?${query.toString()}`,
+				{},
+				directory,
+				{ includeCursor: true, timeoutMs: 15_000 },
+			);
+			const items = Array.isArray(result) ? result : (result.data ?? []);
+			for (const item of items) {
+				const id = (item as { info?: { id?: unknown } } | null)?.info?.id;
+				if (typeof id === "string") {
+					if (seen.has(id)) continue;
+					seen.add(id);
+				}
+				messages.push(item);
+			}
+			// Legacy gateways answer with a bare array and paginated ones always
+			// echo a cursor, so a short page is the reliable end-of-timeline cue.
+			if (!Array.isArray(result) && items.length < SESSION_MESSAGES_PAGE_SIZE)
+				break;
+			const next = Array.isArray(result) ? undefined : result.cursor?.next;
+			if (!next || next === cursor) break;
+			cursor = next;
+		}
+		return messages;
 	}
 }
 

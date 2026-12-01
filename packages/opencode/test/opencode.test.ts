@@ -29,15 +29,172 @@ describe("OpenCode discovery", () => {
 		);
 		await chmod(registrationPath, 0o600);
 		try {
-			await expect(discoverService(null, stateHome)).resolves.toEqual({
+			await expect(discoverService("", stateHome)).resolves.toEqual({
 				url: "http://127.0.0.1:49374",
 				password: "private-test-password",
 			});
-			await chmod(registrationPath, 0o644);
-			await expect(discoverService(null, stateHome)).resolves.toBeNull();
+			if (process.platform !== "win32") {
+				await chmod(registrationPath, 0o644);
+				await expect(discoverService("", stateHome)).resolves.toBeNull();
+			}
 		} finally {
 			await rm(stateHome, { recursive: true, force: true });
 		}
+	});
+
+	test("uses Windows ACL validation instead of POSIX mode bits on win32", async () => {
+		const stateHome = await mkdtemp(join(tmpdir(), "loom-opencode-win32-"));
+		const serviceDir = join(stateHome, "opencode");
+		await mkdir(serviceDir);
+		const registrationPath = join(serviceDir, "service.json");
+		await writeFile(
+			registrationPath,
+			JSON.stringify({
+				url: "http://127.0.0.1:28894",
+				password: "windows-service-password",
+			}),
+		);
+		await chmod(registrationPath, 0o666);
+		try {
+			await expect(
+				discoverService("", stateHome, {
+					platform: "win32",
+					verifyWindowsAcl: async (path) => {
+						expect(path).toBe(registrationPath);
+						return true;
+					},
+				}),
+			).resolves.toEqual({
+				url: "http://127.0.0.1:28894",
+				password: "windows-service-password",
+			});
+			await expect(
+				discoverService("", stateHome, {
+					platform: "win32",
+					verifyWindowsAcl: async () => false,
+				}),
+			).resolves.toBeNull();
+		} finally {
+			await rm(stateHome, { recursive: true, force: true });
+		}
+	});
+
+	test("authenticates info, sessions, prompts, and event stream against a protected OpenCode v2 server", async () => {
+		const password = "protected-v2-password";
+		const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+		const authedPaths: string[] = [];
+		const activity: string[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const path = new URL(request.url).pathname;
+				if (request.headers.get("authorization") !== expectedAuth) {
+					return Response.json(
+						{ _tag: "UnauthorizedError", message: "Authentication required" },
+						{ status: 401 },
+					);
+				}
+				authedPaths.push(path);
+				if (path === "/api/info") {
+					return Response.json({
+						version: "2.4.3",
+						urls: [`http://127.0.0.1:${server.port}`],
+					});
+				}
+				if (path === "/api/event") {
+					return new Response(
+						'data: {"type":"session.text.delta","data":{"sessionID":"ses_protected_1"}}\n\n',
+						{ headers: { "content-type": "text/event-stream" } },
+					);
+				}
+				if (path === "/api/session" && request.method === "POST") {
+					return Response.json({ data: { id: "ses_protected_1" } });
+				}
+				if (path === "/api/session/active") {
+					return Response.json({});
+				}
+				if (
+					path === "/api/session/ses_protected_1/model" ||
+					path === "/api/session/ses_protected_1/prompt"
+				) {
+					return new Response(null, { status: 204 });
+				}
+				return Response.json({ error: "not found" }, { status: 404 });
+			},
+		});
+		const stateHome = await mkdtemp(join(tmpdir(), "loom-opencode-v2-"));
+		const serviceDir = join(stateHome, "opencode");
+		await mkdir(serviceDir);
+		const registrationPath = join(serviceDir, "service.json");
+		await writeFile(
+			registrationPath,
+			JSON.stringify({
+				url: `http://127.0.0.1:${server.port}`,
+				password,
+			}),
+		);
+		if (process.platform !== "win32") await chmod(registrationPath, 0o600);
+		const runtime = new OpenCodeHttpRuntime({
+			stateHome,
+			onSessionActivity: (sessionId) => activity.push(sessionId),
+		});
+		try {
+			const manager = new OpenCodeServerManager({ stateHome });
+			await expect(manager.health()).resolves.toBe(true);
+			await expect(
+				runtime.createSession({ cwd: "/tmp/project", title: "AGY chat" }),
+			).resolves.toEqual({ id: "ses_protected_1" });
+			await runtime.prompt({
+				sessionId: "ses_protected_1",
+				prompt: "Hello",
+				model: { providerID: "opencode", modelID: "opencode/glm-5.3-flash" },
+			});
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(activity).toContain("ses_protected_1");
+			expect(authedPaths).toEqual(
+				expect.arrayContaining([
+					"/api/info",
+					"/api/event",
+					"/api/session",
+					"/api/session/active",
+					"/api/session/ses_protected_1/model",
+					"/api/session/ses_protected_1/prompt",
+				]),
+			);
+		} finally {
+			runtime.stopEventStream();
+			server.stop(true);
+			await rm(stateHome, { recursive: true, force: true });
+		}
+	});
+
+	test("re-discovers rotated service.json credentials after a 401", async () => {
+		const activePassword = "rotated-password";
+		let calls = 0;
+		const runtime = new OpenCodeHttpRuntime({
+			discoverService: async () => {
+				calls += 1;
+				return {
+					url: "http://127.0.0.1:49374",
+					password: calls === 1 ? "stale-password" : activePassword,
+				};
+			},
+			fetcher: async (_input, init) => {
+				const expected = `Basic ${Buffer.from(`opencode:${activePassword}`).toString("base64")}`;
+				if (new Headers(init?.headers).get("authorization") !== expected) {
+					return Response.json(
+						{ _tag: "UnauthorizedError", message: "Authentication required" },
+						{ status: 401 },
+					);
+				}
+				return Response.json({ version: "2.4.3" });
+			},
+		});
+		await expect(runtime.request("/api/info")).resolves.toEqual({
+			version: "2.4.3",
+		});
+		expect(calls).toBe(2);
 	});
 	test("uses the configured executable", async () => {
 		await expect(

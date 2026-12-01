@@ -99,7 +99,7 @@ export class OpenCodeProviderAdapter implements CliProviderAdapter {
 					authenticated: false,
 					strategy: "provider-managed",
 					message:
-						"OpenCode server requires login: run `opencode auth login` in a terminal, then restart OpenCode",
+						"OpenCode's local HTTP server rejected Loom's credentials (HTTP 401). Ensure Loom can read OpenCode's service.json or set OPENCODE_SERVER_PASSWORD, then restart OpenCode (`opencode auth login` only configures upstream model providers, not local HTTP server access).",
 				};
 			return {
 				authenticated: false,

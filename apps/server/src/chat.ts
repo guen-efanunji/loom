@@ -1613,6 +1613,25 @@ export function createChatRoutes(options: {
 		(options.providerManager?.registry?.get?.("opencode")?.getRuntime?.() as
 			| OpenCodeAgentRuntime
 			| undefined);
+	/**
+	 * Read a session's complete gateway timeline. `GET /session/:id/message`
+	 * returns only its newest page by default (50 rows, service rows included),
+	 * so a single unpaginated read silently cut the oldest turns off long chats
+	 * — both from the rendered history and from the context Loom rebuilds.
+	 */
+	const readSessionMessages = async (current: {
+		id: string;
+		directory: string;
+	}): Promise<ProviderMessage[]> =>
+		defaultOpenCodeRuntime?.listMessages
+			? ((await defaultOpenCodeRuntime.listMessages(
+					current.id,
+					current.directory,
+				)) as ProviderMessage[])
+			: request<ProviderMessage[]>(
+					`/session/${current.id}/message`,
+					current.directory,
+				);
 	const logChatEvent = options.logger ?? (() => {});
 	const logGatewayFailure = (
 		event: string,
@@ -1970,10 +1989,7 @@ export function createChatRoutes(options: {
 		const excerpts = await Promise.all(
 			selected.map(async (item) => {
 				const messages = visibleMessages(
-					await request<ProviderMessage[]>(
-						`/session/${item.id}/message`,
-						item.directory,
-					).catch(() => []),
+					await readSessionMessages(item).catch(() => []),
 				) as ContextMessage[];
 				const excerpt = messages
 					.filter((message) =>
@@ -2481,10 +2497,7 @@ export function createChatRoutes(options: {
 				if (!isScaffoldingTitle(session.title)) return session;
 				try {
 					const [native, prior] = await Promise.all([
-						request<ProviderMessage[]>(
-							`/session/${session.id}/message`,
-							session.directory,
-						).catch(() => [] as ProviderMessage[]),
+						readSessionMessages(session).catch(() => [] as ProviderMessage[]),
 						(async (): Promise<ProviderMessage[]> => {
 							try {
 								return (
@@ -2846,10 +2859,7 @@ export function createChatRoutes(options: {
 			});
 		}
 		const [messages, statuses, permissions, questions] = await Promise.all([
-			request<ProviderMessage[]>(
-				`/session/${current.id}/message`,
-				current.directory,
-			),
+			readSessionMessages(current),
 			request<Record<string, RuntimeSessionStatus>>(
 				"/session/status",
 				current.directory,
@@ -3228,10 +3238,7 @@ export function createChatRoutes(options: {
 				[];
 			const history = mergeMessages(
 				storedHistory,
-				await request<ProviderMessage[]>(
-					`/session/${current.id}/message`,
-					current.directory,
-				),
+				await readSessionMessages(current),
 			);
 			const isCustomProvider =
 				options.providerManager?.registry
@@ -3516,10 +3523,7 @@ export function createChatRoutes(options: {
 				: null;
 		if (gatewayFailure?.type === "error") {
 			const failureMessage = gatewayFailure.message ?? "OpenCode run failed";
-			const latestHistory = await request<ProviderMessage[]>(
-				`/session/${current.id}/message`,
-				current.directory,
-			).catch(() => []);
+			const latestHistory = await readSessionMessages(current).catch(() => []);
 			const prior =
 				(await options.providerHistory?.get<ProviderMessage[]>(current.id)) ??
 				[];
@@ -3555,10 +3559,7 @@ export function createChatRoutes(options: {
 		}
 		const priorHistory =
 			(await options.providerHistory?.get<ProviderMessage[]>(current.id)) ?? [];
-		const nativeHistory = await request<ProviderMessage[]>(
-			`/session/${current.id}/message`,
-			current.directory,
-		);
+		const nativeHistory = await readSessionMessages(current);
 		const mergedHistory = mergeMessages(priorHistory, nativeHistory);
 		// Cross-provider continuity (e.g. agy -> opencode auto-fallback): the
 		// gateway only remembers turns it served itself. Loom-side turns the
@@ -3807,13 +3808,7 @@ export function createChatRoutes(options: {
 			// original failure path, Loom now admits a native compaction and
 			// retries once so the same session can continue instead of dying with
 			// a copy-paste handoff.
-			const latestHistory = await request<ProviderMessage[]>(
-				`/session/${current.id}/message`,
-				current.directory,
-				undefined,
-				"GET",
-				30_000,
-			).catch(() => []);
+			const latestHistory = await readSessionMessages(current).catch(() => []);
 			const retryHistory = mergeMessages(
 				mergeMessages(priorHistory, nativeHistory),
 				latestHistory,
@@ -3880,10 +3875,9 @@ export function createChatRoutes(options: {
 					},
 					"warn",
 				);
-				const latestRetryHistory = await request<ProviderMessage[]>(
-					`/session/${current.id}/message`,
-					current.directory,
-				).catch(() => []);
+				const latestRetryHistory = await readSessionMessages(current).catch(
+					() => [],
+				);
 				const finalHistory = mergeMessages(retryHistory, latestRetryHistory);
 				const handoff = buildHandoff(
 					visibleMessages(finalHistory) as ContextMessage[],
@@ -4179,10 +4173,7 @@ export function createChatRoutes(options: {
 			);
 		}
 		const [messages, statuses, permissions, questions] = await Promise.all([
-			request<ProviderMessage[]>(
-				`/session/${current.id}/message`,
-				current.directory,
-			),
+			readSessionMessages(current),
 			request<Record<string, RuntimeSessionStatus>>(
 				"/session/status",
 				current.directory,

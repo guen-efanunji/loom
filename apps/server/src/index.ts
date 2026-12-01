@@ -1690,17 +1690,11 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		if (scheduler.running.length || scheduler.queued.length)
 			throw new Error("Finish or cancel active tasks before updating");
 		try {
-			const response = await fetch("http://127.0.0.1:4096/session/status", {
-				signal: AbortSignal.timeout(2000),
-			});
-			if (response.ok) {
-				const states = (await response.json()) as Record<
-					string,
-					{ type: string }
-				>;
-				if (Object.values(states).some((s) => s.type !== "idle"))
-					throw new Error("Wait for OpenCode chats to finish before updating");
-			}
+			const states = await openCodeRuntime.request<
+				Record<string, { type: string }>
+			>("/session/status", {}, undefined, { timeoutMs: 2000 });
+			if (states && Object.values(states).some((s) => s.type !== "idle"))
+				throw new Error("Wait for OpenCode chats to finish before updating");
 		} catch (error) {
 			if (error instanceof Error && error.message.startsWith("Wait for"))
 				throw error;
@@ -3044,6 +3038,7 @@ export async function createApp(options: DaemonAppOptions = {}) {
 				status: connection?.status ?? "disconnected",
 				version: connection?.version ?? null,
 				authenticated: connection?.authenticated ?? false,
+				error: connection?.error ?? null,
 				authCommand:
 					connection?.authCommand ?? adapter.definition.authCommand ?? null,
 				lastCheckedAt: connection?.lastCheckedAt ?? null,
