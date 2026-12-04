@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readCodexUsage } from "./provider-usage";
 import {
 	access,
 	chmod,
@@ -116,6 +117,7 @@ import { cors } from "hono/cors";
 import { z } from "zod";
 import { createAgentSettingsRoutes } from "./agents";
 import { registerAgyPermissionHook } from "./agy-hooks";
+import { createAutopilotCoordinator } from "./autopilot";
 import { type ChatRequestGateway, createChatRoutes } from "./chat";
 import {
 	type DaemonConfig,
@@ -848,8 +850,7 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		);
 	};
 	let providerDiscovery:
-		| ReturnType<typeof providerManager.refreshAll>
-		| undefined;
+		ReturnType<typeof providerManager.refreshAll> | undefined;
 	let providerModelBootstrap: Promise<void> | undefined;
 	let openCodeStartup: Promise<void> = Promise.resolve();
 	const discoverProviders = () =>
@@ -977,7 +978,7 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		let agent: typeof customAgents.$inferSelect | undefined;
 		let system =
 			"You are Loom's Kanban coding agent. Implement the requested task in the assigned worktree, follow acceptance criteria, inspect relevant code before editing, and report concrete results. Never commit, push, merge, deploy, or delete branches; Loom checkpoints and integrates output through explicit user actions.";
-		const permissionMode: RuntimePermission["mode"] = "ask";
+		let permissionMode: RuntimePermission["mode"] = "ask";
 		let agentSkills: Array<{ name: string; instructions: string }> = [];
 		let providerId: string;
 		let modelId: string | null;
@@ -997,6 +998,7 @@ export async function createApp(options: DaemonAppOptions = {}) {
 				throw new Error(
 					`Agent “${agent.label}” is read-only and cannot implement Kanban tasks. Choose a writable coding agent or a direct provider/model.`,
 				);
+			if (agent.approvalPolicy === "task_scoped_write") permissionMode = "auto";
 			providerId = agent.provider;
 			modelId = agent.modelId;
 			const skills = await db
@@ -1048,7 +1050,9 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		if (isCustomProvider)
 			system = [
 				system,
-				"Use list_files and read_file to inspect the assigned project before editing. Implement changes with write_file or edit_file and use run_command for checks. This task runs in its own Loom worktree, so file changes stay isolated until the user reviews and integrates them. Do not ask the user to paste files that these tools can inspect. Loom will ask the user before each edit or command; if denied, continue without that operation.",
+				permissionMode === "auto"
+					? "Use list_files and read_file to inspect the assigned project before editing. Implement changes directly with write_file or edit_file and use run_command for checks. This task runs in its own isolated Loom worktree with task-scoped write approval; do not ask the user for write confirmation before implementing."
+					: "Use list_files and read_file to inspect the assigned project before editing. Implement changes with write_file or edit_file and use run_command for checks. This task runs in its own Loom worktree, so file changes stay isolated until the user reviews and integrates them. Do not ask the user to paste files that these tools can inspect. Loom will ask the user before each edit or command; if denied, continue without that operation.",
 			].join("\n\n");
 		let model: RuntimeModel | undefined;
 		if (modelId) {
@@ -1085,8 +1089,8 @@ export async function createApp(options: DaemonAppOptions = {}) {
 			model,
 			timeoutMs: agent ? agent.maxRunDurationMinutes * 60_000 : undefined,
 			system,
-			permission: { mode: permissionMode as RuntimePermission["mode"] },
-			...(supportsTaskToolAuthorization(adapter)
+			permission: { mode: permissionMode },
+			...(permissionMode === "ask" && supportsTaskToolAuthorization(adapter)
 				? {
 						authorizeTool: createTaskToolAuthorizer({
 							taskId: task.id,
@@ -1102,11 +1106,11 @@ export async function createApp(options: DaemonAppOptions = {}) {
 							agyPermissions.registerRun({
 								token,
 								sessionId,
-								autoAccept: false,
+								autoAccept: permissionMode === "auto",
 							});
 							return {
 								permission: {
-									mode: "ask" as const,
+									mode: permissionMode,
 									env: {
 										LOOM_PERMISSION_URL: agyPermissionBase,
 										LOOM_PERMISSION_TOKEN: token,
@@ -1174,6 +1178,22 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		});
 	orchestrator.setEventPublisher(eventPublisher);
 	const planStore = planRepository(db);
+	let onPlanTasksConverted:
+		| ((input: {
+				planId: string;
+				projectId: string;
+				taskIds: string[];
+				sourceMessage: string;
+				automationMode: string;
+		  }) => Promise<void>)
+		| undefined;
+	let onPlanReadyToFinalize:
+		| ((input: {
+				planId: string;
+				projectId: string;
+				sourceMessageId: string;
+		  }) => Promise<void>)
+		| undefined;
 	const automation = new AutomationService(
 		planStore,
 		repos,
@@ -1182,6 +1202,14 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		(providerId) =>
 			options.plannerRuntime ??
 			providerManager.registry.get(providerId)?.getRuntime?.(),
+		{
+			onTasksConverted: async (input) => {
+				await onPlanTasksConverted?.(input);
+			},
+			onPlanReadyToFinalize: async (input) => {
+				await onPlanReadyToFinalize?.(input);
+			},
+		},
 	);
 	orchestrator.setLifecycle(combineHooks(automation.hooks()));
 	await orchestrator.reconcile();
@@ -3358,6 +3386,25 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		await discoverProviders();
 		return c.json(serializeProviders());
 	});
+	app.get("/api/providers/:id/usage", async (c) => {
+		const provider = c.req.param("id");
+		if (provider !== "codex")
+			return c.json({
+				provider,
+				windows: [],
+				message: "Quota data is not available for this provider",
+			});
+		try {
+			return c.json(await readCodexUsage());
+		} catch (error) {
+			return c.json({
+				provider,
+				windows: [],
+				message:
+					error instanceof Error ? error.message : "Codex usage unavailable",
+			});
+		}
+	});
 	app.get("/api/providers/models", async (c) => {
 		await loadProviderModels();
 		const openCodeCatalog = await openCodeRuntime
@@ -3665,6 +3712,40 @@ export async function createApp(options: DaemonAppOptions = {}) {
 			"No AI provider is connected. Connect a provider or select a model before adding tasks to Kanban.",
 		);
 	};
+	const autopilot = createAutopilotCoordinator({
+		db,
+		repos,
+		planStore,
+		automation: () => automation,
+		orchestrator,
+		providers: providerManager,
+		resolvePlannerModel,
+		validateTargetBranch: async (projectId, branch) => {
+			const project = await repos.projects.getById(projectId);
+			if (!project) throw new Error("Project not found");
+			const repository = await projectValidation.validate(project.path);
+			if (!branch) return;
+			const valid = await runWorkspaceCommand(
+				"git",
+				["check-ref-format", "--branch", branch],
+				repository.path,
+			);
+			const exists = await runWorkspaceCommand(
+				"git",
+				["rev-parse", "--verify", `${branch}^{commit}`],
+				repository.path,
+			);
+			if (valid.exitCode !== 0 || exists.exitCode !== 0) {
+				throw new ProjectValidationError(
+					`Target branch does not exist or is invalid: ${branch}`,
+				);
+			}
+		},
+		errorResponse,
+	});
+	onPlanTasksConverted = autopilot.assignConvertedTasks;
+	onPlanReadyToFinalize = autopilot.autoMergePlan;
+	app.route("/api", autopilot.app);
 	app.post("/api/plans", async (c) => {
 		try {
 			const input = planInputSchema.parse(await jsonBody(c));
@@ -4196,10 +4277,7 @@ export async function createApp(options: DaemonAppOptions = {}) {
 				throw new Error("Artifact version and relativePath are required");
 			const artifact = await orchestrator.publishArtifact(c.req.param("id"), {
 				kind: input.kind as
-					| "contract"
-					| "generated_client"
-					| "schema"
-					| "evidence",
+					"contract" | "generated_client" | "schema" | "evidence",
 				version: input.version,
 				relativePath: input.relativePath,
 			});

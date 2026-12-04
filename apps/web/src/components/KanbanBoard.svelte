@@ -713,7 +713,10 @@
 					<Select.Trigger
 						id="kanban-review-mode"
 						class="h-9 w-full"
-						aria-label="Task review mode"><Select.Value /></Select.Trigger
+						aria-label="Task review mode"
+						>{reviewPolicy.mode === "automatic"
+							? "Automatic review"
+							: "Manual review"}</Select.Trigger
 					>
 					<Select.Content
 						><Select.Item value="manual">Manual review</Select.Item><Select.Item

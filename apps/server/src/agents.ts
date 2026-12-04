@@ -361,6 +361,27 @@ export function createAgentSettingsRoutes(options: Options) {
 			return c.json(result.body, result.status);
 		}
 	});
+	app.patch("/:id/status", async (c) => {
+		try {
+			const { status } = z
+				.object({ status: z.enum(["active", "disabled"]) })
+				.parse(await c.req.json());
+			const id = c.req.param("id");
+			const current = await load(id);
+			if (!current)
+				return c.json({ error: { message: "Agent not found" } }, 404);
+			if (status === "active")
+				validateRuntime(current.provider, current.modelId);
+			await db
+				.update(customAgents)
+				.set({ status, updatedAt: new Date() })
+				.where(eq(customAgents.id, id));
+			return c.json(await load(id));
+		} catch (error) {
+			const result = validationError(error);
+			return c.json(result.body, result.status);
+		}
+	});
 	app.delete("/:id", async (c) => {
 		const id = c.req.param("id");
 		const exists = await load(id);
@@ -477,7 +498,7 @@ export function createAgentSettingsRoutes(options: Options) {
 		const modelId = model
 			? String(model.metadata?.modelId ?? model.name)
 			: agent.modelId &&
-					options.providers.registry
+				  options.providers.registry
 						.require(agent.provider)
 						.definition.capabilities.includes("custom-model")
 				? agent.modelId

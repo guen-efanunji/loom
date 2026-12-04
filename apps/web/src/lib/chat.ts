@@ -469,13 +469,29 @@ export const chat = {
 		const pending = catalogRequests.get(projectId);
 		if (pending) return pending;
 		const generation = catalogGenerations.get(projectId) ?? 0;
-		const result = request<Catalog>(
-			`${root}/catalog?projectId=${encodeURIComponent(projectId)}${options.force ? "&refresh=1" : ""}`,
-		).then((catalog) => {
-			if ((catalogGenerations.get(projectId) ?? 0) === generation)
-				writeCachedCatalog(projectId, catalog);
-			return catalog;
-		});
+		const catalogPath = `${root}/catalog?projectId=${encodeURIComponent(projectId)}${options.force ? "&refresh=1" : ""}`;
+		const result = request<Catalog>(catalogPath)
+			.catch(async (error) => {
+				// A daemon restart can close the Vite proxy connection mid-request.
+				// Retry this read once, then keep the last usable picker data.
+				if (
+					error instanceof Error &&
+					/fetch|network|socket|500|502|503|504/i.test(error.message)
+				) {
+					await new Promise((resolve) => setTimeout(resolve, 400));
+					return request<Catalog>(catalogPath).catch((retryError) => {
+						const cached = readCachedCatalog(projectId);
+						if (cached && !options.force) return cached;
+						throw retryError;
+					});
+				}
+				throw error;
+			})
+			.then((catalog) => {
+				if ((catalogGenerations.get(projectId) ?? 0) === generation)
+					writeCachedCatalog(projectId, catalog);
+				return catalog;
+			});
 		catalogRequests.set(projectId, result);
 		void result
 			.finally(() => {

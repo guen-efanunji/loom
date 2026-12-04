@@ -51,6 +51,21 @@ function parseList(value: string | null | undefined): string[] {
 	}
 }
 
+export type AutomationServiceHooks = {
+	onTasksConverted?: (input: {
+		planId: string;
+		projectId: string;
+		taskIds: string[];
+		sourceMessage: string;
+		automationMode: string;
+	}) => Promise<void>;
+	onPlanReadyToFinalize?: (input: {
+		planId: string;
+		projectId: string;
+		sourceMessageId: string;
+	}) => Promise<void>;
+};
+
 export type PlanActivity = {
 	phase: "context" | PlannerPhase;
 	model?: RuntimeModel;
@@ -59,6 +74,7 @@ export type PlanActivity = {
 
 export class AutomationService {
 	private busy = new Map<string, Promise<unknown>>();
+	private checkpointing = new Set<string>();
 	private sessions = new Map<
 		string,
 		{ sessionId: string; runtime: AgentRuntime }
@@ -77,6 +93,7 @@ export class AutomationService {
 		private readonly providerRuntimes:
 			| Map<string, AgentRuntime>
 			| ((providerId: string) => AgentRuntime | undefined) = new Map(),
+		private readonly serviceHooks: AutomationServiceHooks = {},
 	) {}
 
 	private runtimeFor(model?: RuntimeModel): AgentRuntime {
@@ -230,6 +247,15 @@ export class AutomationService {
 				planId,
 				taskIds: conversion.taskIds,
 			});
+			if (conversion.taskIds.length) {
+				await this.serviceHooks.onTasksConverted?.({
+					planId,
+					projectId: project.id,
+					taskIds: conversion.taskIds,
+					sourceMessage: plan.sourceMessage,
+					automationMode: plan.automationMode,
+				});
+			}
 			if (plan.automationMode === "auto-start") await this.start(planId);
 		}
 	}
@@ -339,6 +365,13 @@ export class AutomationService {
 			),
 		);
 		if (result.converted) {
+			await this.serviceHooks.onTasksConverted?.({
+				planId,
+				projectId: plan.projectId,
+				taskIds: result.taskIds,
+				sourceMessage: plan.sourceMessage,
+				automationMode: plan.automationMode,
+			});
 			await this.tasks.publishDaemonEvent({
 				type: "plan.converted",
 				planId,
@@ -490,6 +523,7 @@ export class AutomationService {
 		return {
 			total,
 			done,
+			readyToMerge: count("ready_to_merge"),
 			running: rows.filter((row) =>
 				["preparing", "running"].includes(row.status ?? ""),
 			).length,
@@ -507,45 +541,16 @@ export class AutomationService {
 			canRun: async (taskId) => {
 				const task = await this.repos.tasks.getById(taskId);
 				if (!task) return false;
+				const plan = task.planId
+					? await this.store.get(task.planId)
+					: undefined;
 				if (task.planId) {
-					if ((await this.store.get(task.planId))?.cancelledAt) return false;
+					if (plan?.cancelledAt) return false;
 					if (!["ready", "blocked", "queued"].includes(task.status ?? ""))
 						return false;
 				}
 				for (const dep of await this.store.dependencies(taskId)) {
-					const producer = await this.repos.tasks.getById(dep.dependsOnTaskId);
-					if (!producer || producer.projectId !== task.projectId) return false;
-					if (
-						dep.requiredMilestone === "contract_published" ||
-						dep.requiredMilestone === "artifact_ready"
-					) {
-						if (!dep.artifactId || !this.repos.taskArtifacts) return false;
-						const artifact = await this.repos.taskArtifacts.getById(
-							dep.artifactId,
-						);
-						if (
-							!artifact ||
-							artifact.taskId !== producer.id ||
-							artifact.status !== "ready"
-						)
-							return false;
-						if (
-							dep.requiredMilestone === "contract_published" &&
-							artifact.kind !== "contract"
-						)
-							return false;
-						continue;
-					}
-					const output = await this.repos.agentRuns.getByTaskId(
-						dep.dependsOnTaskId,
-					);
-					if (!output?.outputSha) return false;
-					if (dep.requiredMilestone === "integrated") {
-						if (producer.status !== "completed") return false;
-					} else if (
-						dep.requiredMilestone !== "implementation_ready" ||
-						!["ready_to_merge", "completed"].includes(producer.status)
-					)
+					if (!(await this.dependencyReady(dep, plan, task.projectId)))
 						return false;
 				}
 				return true;
@@ -557,10 +562,15 @@ export class AutomationService {
 					const upstream = await this.repos.workspaces.getByTaskId(
 						dependency.dependsOnTaskId,
 					);
-					if (!upstream)
+					if (!upstream) {
+						const producer = await this.repos.tasks.getById(
+							dependency.dependsOnTaskId,
+						);
+						if (producer?.status === "completed") continue;
 						throw new Error(
 							"Dependency workspace not found; cannot inherit its changes",
 						);
+					}
 					await git(
 						workspace.path,
 						"merge",
@@ -611,13 +621,42 @@ export class AutomationService {
 		if (!task) return;
 		const plan = task.planId ? await this.store.get(task.planId) : undefined;
 		if (plan?.cancelledAt) return;
+		// In auto-start (autopilot) plans, automatically checkpoint completed task
+		// outputs under manual review mode so downstream tasks inherit the branch
+		// and completed tasks wait cleanly at the Review/Merge gate.
+		if (
+			plan?.automationMode === "auto-start" &&
+			task.status === "completed" &&
+			task.workspaceId &&
+			!this.checkpointing.has(task.id)
+		) {
+			const policy = await this.tasks
+				.getReviewPolicy(task.projectId)
+				.catch(() => null);
+			const existingOutput = await this.repos.agentRuns.getByTaskId?.(task.id);
+			if (policy?.mode !== "automatic" && !existingOutput?.outputSha) {
+				this.checkpointing.add(task.id);
+				try {
+					await this.tasks.checkpoint(task.id);
+					return;
+				} catch (error) {
+					const message =
+						error instanceof Error ? error.message : String(error);
+					if (!message.includes("No checkpointable changes found")) {
+						// Allow dependents check below if the task settled without a diff.
+					}
+				} finally {
+					this.checkpointing.delete(task.id);
+				}
+			}
+		}
 		for (const link of await this.store.dependents(taskId)) {
 			const dependent = await this.repos.tasks.getById(link.taskId);
 			if (dependent?.status !== "blocked") continue;
 			const deps = await this.store.dependencies(dependent.id);
 			if (
 				!(
-					await Promise.all(deps.map((dep) => this.dependencyReady(dep)))
+					await Promise.all(deps.map((dep) => this.dependencyReady(dep, plan)))
 				).every(Boolean)
 			)
 				continue;
@@ -647,17 +686,39 @@ export class AutomationService {
 		if (
 			remaining.length &&
 			remaining.every((row) => row.status === "completed")
-		)
+		) {
 			await this.store.update(task.planId, { status: "completed" });
+			return;
+		}
+		if (
+			plan?.automationMode === "auto-start" &&
+			remaining.length &&
+			remaining.every((row) =>
+				["ready_to_merge", "completed"].includes(row.status ?? ""),
+			) &&
+			remaining.some((row) => row.status === "ready_to_merge")
+		) {
+			await this.serviceHooks.onPlanReadyToFinalize?.({
+				planId: plan.id,
+				projectId: plan.projectId,
+				sourceMessageId: plan.sourceMessageId,
+			});
+		}
 	}
 
-	private async dependencyReady(dep: {
-		dependsOnTaskId: string;
-		requiredMilestone: string;
-		artifactId?: string | null;
-	}) {
+	private async dependencyReady(
+		dep: {
+			dependsOnTaskId: string;
+			requiredMilestone: string;
+			artifactId?: string | null;
+		},
+		plan?: { automationMode: string } | null,
+		expectedProjectId?: string,
+	) {
 		const producer = await this.repos.tasks.getById(dep.dependsOnTaskId);
 		if (!producer) return false;
+		if (expectedProjectId && producer.projectId !== expectedProjectId)
+			return false;
 		if (
 			["contract_published", "artifact_ready"].includes(dep.requiredMilestone)
 		) {
@@ -672,6 +733,14 @@ export class AutomationService {
 			);
 		}
 		const output = await this.repos.agentRuns.getByTaskId(dep.dependsOnTaskId);
+		if (
+			plan?.automationMode === "auto-start" &&
+			producer.status === "completed" &&
+			(output?.status === "completed" || !producer.workspaceId) &&
+			dep.requiredMilestone !== "integrated"
+		) {
+			return true;
+		}
 		if (!output?.outputSha) return false;
 		return dep.requiredMilestone === "integrated"
 			? producer.status === "completed"
@@ -693,15 +762,26 @@ export class AutomationService {
 				await this.store.update(plan.id, { status: "approved" });
 				continue;
 			}
-			if (plan.status !== "executing") continue;
+			if (
+				plan.status !== "executing" &&
+				!(
+					plan.automationMode === "auto-start" &&
+					plan.startedAt &&
+					plan.status === "approved"
+				)
+			)
+				continue;
 			const rows = (await projectTasks(this.repos, plan.projectId)).filter(
 				(row) => row.planId === plan.id,
 			);
 			for (const row of rows)
-				if (row.status === "ready")
+				if (["ready", "queued"].includes(row.status ?? ""))
 					await this.tasks.enqueue(row.id).catch(() => {});
 			for (const row of rows)
-				if (TERMINAL_TASK.has(row.status ?? ""))
+				if (
+					TERMINAL_TASK.has(row.status ?? "") ||
+					row.status === "ready_to_merge"
+				)
 					await this.unlockDependents(row.id);
 		}
 	}

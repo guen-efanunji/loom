@@ -1751,17 +1751,21 @@ export class TaskOrchestrator {
 		return eligible;
 	}
 
-	async approveReview(taskId: string, reviewerIdentity = "local-user") {
+	async approveReview(
+		taskId: string,
+		reviewerIdentity = "local-user",
+		options: { forceManual?: boolean } = {},
+	) {
 		const record = await this.requireTask(taskId);
 		if (!["ready_to_merge", "merge_conflict"].includes(record.status))
 			throw new Error("Checkpoint the completed task before approving review");
 		const workspace = await this.requireWorkspace(record);
 		const project = await this.requireProject(record.projectId);
 		const policy = await this.getReviewPolicy(record.projectId);
-		if (policy.mode === "automatic") {
+		if (!options.forceManual && policy.mode === "automatic") {
 			return this.runTaskReviewWithRepairs(taskId);
 		}
-		if (policy.mode === "hybrid") {
+		if (!options.forceManual && policy.mode === "hybrid") {
 			const review = await this.runTaskReviewWithRepairs(taskId);
 			if (review.status !== "approved")
 				throw new Error(

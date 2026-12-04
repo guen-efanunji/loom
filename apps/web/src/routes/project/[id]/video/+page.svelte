@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { Columns3, Film, MessageSquare, Sparkles } from "@lucide/svelte";
 	import { onMount } from "svelte";
 	import { page } from "$app/state";
 	import { Button } from "$lib/components/ui/button";
+	import ProjectViewShell from "$lib/../components/ProjectViewShell.svelte";
 	import { daemon, type Project } from "$lib/daemon";
 
 	let project = $state<Project | null>(null);
@@ -40,45 +40,7 @@
 		Loading…
 	</main>
 {:else if project}
-	<div class="flex h-svh flex-col bg-background text-foreground">
-		<header
-			class="flex h-[72px] shrink-0 items-center gap-3 border-b border-white/[0.08] px-5 sm:px-8"
-		>
-			<Button href={`/?project=${project.id}`} variant="ghost" size="sm"
-				>← Back to workspace</Button
-			>
-			<div class="min-w-0 flex-1">
-				<p class="truncate text-sm font-semibold tracking-[-0.01em]">
-					{project.name}
-				</p>
-				<p class="truncate text-[11px] text-white/45">{project.path}</p>
-			</div>
-			<nav
-				aria-label="Workspace views"
-				class="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] p-1"
-			>
-				<a
-					href={`/?project=${project.id}`}
-					class="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-medium text-white/50 transition hover:text-white/80"
-					><MessageSquare size={14} />Chat</a
-				>
-				<a
-					href={`/?project=${project.id}&view=kanban`}
-					class="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-medium text-white/50 transition hover:text-white/80"
-					><Columns3 size={14} />Kanban</a
-				>
-				<a
-					href={`/project/${project.id}/canvas`}
-					class="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-medium text-white/50 transition hover:text-white/80"
-					><Sparkles size={14} />Canvas</a
-				>
-				<span
-					aria-current="page"
-					class="inline-flex h-9 items-center gap-2 rounded-lg bg-white/[0.12] px-3 text-xs font-medium text-white shadow-sm"
-					><Film size={14} />Pipeline</span
-				>
-			</nav>
-		</header>
+	<ProjectViewShell {project} active="video">
 		{#if error}<p
 				role="alert"
 				class="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-sm text-destructive"
@@ -86,11 +48,11 @@
 				{error}
 			</p>{/if}
 		<div class="flex min-h-0 flex-1 items-center justify-center">
-			<p class="text-2xl font-semibold tracking-wide text-white/70">
+			<p class="text-2xl font-semibold tracking-wide text-muted-foreground">
 				COMING SOON
 			</p>
 		</div>
-	</div>
+	</ProjectViewShell>
 {:else}
 	<main
 		class="flex min-h-svh flex-col items-center justify-center gap-4 text-sm"

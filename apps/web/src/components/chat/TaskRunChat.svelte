@@ -1,442 +1,449 @@
 <script lang="ts">
-import {
-	Activity,
-	Bot,
-	Check,
-	CircleAlert,
-	Clock3,
-	LoaderCircle,
-} from "@lucide/svelte";
-import Confirmation from "$lib/components/ai-elements/Confirmation.svelte";
-import TerminalActivity from "$lib/components/ai-elements/Terminal.svelte";
-import Tool from "$lib/components/ai-elements/Tool.svelte";
-import { Button } from "$lib/components/ui/button";
-import * as Trace from "$lib/components/ui/trace";
-import { daemon, type PermissionRequest, type Task } from "$lib/daemon";
+	import {
+		Activity,
+		Bot,
+		Check,
+		CircleAlert,
+		Clock3,
+		LoaderCircle,
+	} from "@lucide/svelte";
+	import Confirmation from "$lib/components/ai-elements/Confirmation.svelte";
+	import TerminalActivity from "$lib/components/ai-elements/Terminal.svelte";
+	import Tool from "$lib/components/ai-elements/Tool.svelte";
+	import { Button } from "$lib/components/ui/button";
+	import * as Trace from "$lib/components/ui/trace";
+	import { daemon, type PermissionRequest, type Task } from "$lib/daemon";
 
-let {
-	task,
-	output: streamedOutput = "",
-	activities = [],
-	progress = [],
-	oncancel,
-	showTaskHeader = true,
-	showTaskBrief = true,
-	wide = false,
-	compact = false,
-	permissions = [],
-	onpermission,
-	onopenfile,
-}: {
-	task: Task;
-	output?: string;
-	activities?: Array<{
-		id: string;
-		tool: string;
-		status: "running" | "completed" | "error";
-		input?: Record<string, unknown>;
+	let {
+		task,
+		output: streamedOutput = "",
+		activities = [],
+		progress = [],
+		oncancel,
+		showTaskHeader = true,
+		showTaskBrief = true,
+		hideEmptyAssistant = false,
+		wide = false,
+		compact = false,
+		permissions = [],
+		onpermission,
+		onopenfile,
+	}: {
+		task: Task;
 		output?: string;
-		error?: string;
-		metadata?: Record<string, unknown>;
-	}>;
-	progress?: Array<{
-		id: string;
-		stage: string;
-		message: string;
-		timestamp: string;
-	}>;
-	oncancel?: (taskId: string) => unknown;
-	showTaskHeader?: boolean;
-	showTaskBrief?: boolean;
-	wide?: boolean;
-	compact?: boolean;
-	permissions?: PermissionRequest[];
-	onpermission?: (
-		requestId: string,
-		decision: "allow_once" | "allow" | "deny",
-	) => unknown;
-	onopenfile?: (path: string) => unknown;
-} = $props();
+		activities?: Array<{
+			id: string;
+			tool: string;
+			status: "running" | "completed" | "error";
+			input?: Record<string, unknown>;
+			output?: string;
+			error?: string;
+			metadata?: Record<string, unknown>;
+		}>;
+		progress?: Array<{
+			id: string;
+			stage: string;
+			message: string;
+			timestamp: string;
+		}>;
+		oncancel?: (taskId: string) => unknown;
+		showTaskHeader?: boolean;
+		showTaskBrief?: boolean;
+		hideEmptyAssistant?: boolean;
+		wide?: boolean;
+		compact?: boolean;
+		permissions?: PermissionRequest[];
+		onpermission?: (
+			requestId: string,
+			decision: "allow_once" | "allow" | "deny",
+		) => unknown;
+		onopenfile?: (path: string) => unknown;
+	} = $props();
 
-let output = $state("");
-let outputError = $state("");
-let cancelling = $state(false);
-let replyingToPermission = $state("");
-let now = $state(Date.now());
-const active = $derived(
-	task.status === "running" || task.status === "preparing",
-);
-const visiblePermissions = $derived(
-	permissions.filter((request) => request.taskId === task.id),
-);
-const permissionPending = $derived(
-	visiblePermissions.some((request) => request.status === "pending"),
-);
-const canCancel = $derived(
-	active || task.status === "queued" || task.status === "ready",
-);
-const statusLabel = $derived(
-	(task.status ?? "")
-		.replaceAll("_", " ")
-		.replace(/^./, (letter) => letter.toUpperCase()),
-);
-const executorLabel = $derived(
-	task.executor?.kind === "agent"
-		? task.executor.agentId
-		: task.executor
-			? `${task.executor.providerId}${task.executor.modelId ? ` · ${task.executor.modelId}` : ""}`
-			: "Default executor",
-);
-type ActivityItem = NonNullable<typeof activities>[number];
-let snapshotActivities = $state<ActivityItem[]>([]);
-const allActivities = $derived.by(() => {
-	const merged = new Map<string, ActivityItem>();
-	for (const item of snapshotActivities) merged.set(item.id, item);
-	for (const item of activities) merged.set(item.id, item);
-	return [...merged.values()];
-});
-function inputString(item: ActivityItem, keys: string[]) {
-	for (const key of keys) {
-		const value = item.input?.[key];
-		if (typeof value === "string" && value.trim()) return value.trim();
-	}
-	return "";
-}
-function filePath(item: ActivityItem) {
-	const direct = inputString(item, [
-		"Path",
-		"filePath",
-		"fileName",
-		"file_name",
-		"TargetFile",
-		"targetFile",
-		"target_file",
-		"targetPath",
-		"target_path",
-		"file_path",
-		"absolute_path",
-		"AbsolutePath",
-		"DirectoryPath",
-		"notebook_path",
-		"path",
-		"file",
-		"filename",
-	]);
-	if (direct) return direct;
-	const metadata = item.metadata?.filediff;
-	if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
-		const diff = metadata as Record<string, unknown>;
-		for (const key of ["file", "filePath", "relativePath"]) {
-			if (typeof diff[key] === "string" && diff[key])
-				return diff[key] as string;
+	let output = $state("");
+	let outputError = $state("");
+	let cancelling = $state(false);
+	let replyingToPermission = $state("");
+	let now = $state(Date.now());
+	const active = $derived(
+		task.status === "running" || task.status === "preparing",
+	);
+	const visiblePermissions = $derived(
+		permissions.filter((request) => request.taskId === task.id),
+	);
+	const permissionPending = $derived(
+		visiblePermissions.some((request) => request.status === "pending"),
+	);
+	const canCancel = $derived(
+		active || task.status === "queued" || task.status === "ready",
+	);
+	const statusLabel = $derived(
+		(task.status ?? "")
+			.replaceAll("_", " ")
+			.replace(/^./, (letter) => letter.toUpperCase()),
+	);
+	const executorLabel = $derived(
+		task.executor?.kind === "agent"
+			? task.executor.agentId
+			: task.executor
+				? `${task.executor.providerId}${task.executor.modelId ? ` · ${task.executor.modelId}` : ""}`
+				: "Default executor",
+	);
+	type ActivityItem = NonNullable<typeof activities>[number];
+	let snapshotActivities = $state<ActivityItem[]>([]);
+	const allActivities = $derived.by(() => {
+		const merged = new Map<string, ActivityItem>();
+		for (const item of snapshotActivities) merged.set(item.id, item);
+		for (const item of activities) merged.set(item.id, item);
+		return [...merged.values()];
+	});
+	function inputString(item: ActivityItem, keys: string[]) {
+		for (const key of keys) {
+			const value = item.input?.[key];
+			if (typeof value === "string" && value.trim()) return value.trim();
 		}
+		return "";
 	}
-	return "";
-}
-function fileName(path: string) {
-	return path.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) || path;
-}
-function activityKind(item: ActivityItem) {
-	const tool = item.tool.toLowerCase();
-	if (/shell|bash|command|exec|terminal/.test(tool)) return "command";
-	if (/search|grep|glob|find|list/.test(tool)) return "search";
-	if (
-		item.metadata?.filediff ||
-		/edit|write|patch|apply|file_change|create|delete|replace|sed_file/.test(
-			tool,
-		)
-	)
-		return "edit";
-	if (/read|view|open|cat/.test(tool)) return "read";
-	return "other";
-}
-function activityLabel(item: ActivityItem) {
-	const kind = activityKind(item);
-	const path = filePath(item);
-	if (kind === "command") return `Ran ${command(item) || "command"}`;
-	if (kind === "read") return `Read ${path ? fileName(path) : "file"}`;
-	if (kind === "edit") return `Edited ${path || "file"}`;
-	if (kind === "search") {
-		const query = inputString(item, [
-			"query",
-			"pattern",
-			"glob",
-			"directory",
+	function filePath(item: ActivityItem) {
+		const direct = inputString(item, [
+			"Path",
+			"filePath",
+			"fileName",
+			"file_name",
+			"TargetFile",
+			"targetFile",
+			"target_file",
+			"targetPath",
+			"target_path",
+			"file_path",
+			"absolute_path",
+			"AbsolutePath",
 			"DirectoryPath",
+			"notebook_path",
 			"path",
+			"file",
+			"filename",
 		]);
-		const subject = query && query !== "." ? query : item.tool;
-		return `Searched ${subject}`;
-	}
-	return (item.tool ?? "Tool activity")
-		.replaceAll("_", " ")
-		.replace(/([a-z])([A-Z])/g, "$1 $2")
-		.replace(/^./, (letter) => letter.toUpperCase());
-}
-function diffStats(item: ActivityItem) {
-	const raw = item.metadata?.filediff;
-	const files = Array.isArray(item.metadata?.files)
-		? item.metadata.files
-		: raw && typeof raw === "object" && !Array.isArray(raw)
-			? [raw]
-			: [];
-	let additions = 0;
-	let deletions = 0;
-	let found = false;
-	for (const file of files) {
-		if (!file || typeof file !== "object" || Array.isArray(file)) continue;
-		const value = file as Record<string, unknown>;
-		if (typeof value.additions === "number") {
-			additions += value.additions;
-			found = true;
-		}
-		if (typeof value.deletions === "number") {
-			deletions += value.deletions;
-			found = true;
-		}
-	}
-	return !found ? null : { additions, deletions };
-}
-function command(item: ActivityItem) {
-	const direct = inputString(item, [
-		"CommandLine",
-		"commandLine",
-		"command",
-		"cmd",
-		"script",
-		"prompt",
-	]);
-	if (direct) return direct;
-	const attrs = item.input?.attributes;
-	if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) {
-		const attrText = inputString(
-			{ input: attrs as Record<string, unknown> } as ActivityItem,
-			["CommandLine", "commandLine", "command", "cmd", "script"],
-		);
-		if (attrText) return attrText;
-	}
-	const args = item.input?.args;
-	if (typeof args === "string" && args.trim()) return args.trim();
-	if (Array.isArray(args) && args.length)
-		return args.map((entry) => String(entry ?? "")).join(" ");
-	return "";
-}
-function patchText(item: ActivityItem, path: string) {
-	const raw = item.metadata?.filediff;
-	const files = Array.isArray(item.metadata?.files)
-		? item.metadata.files
-		: raw && typeof raw === "object" && !Array.isArray(raw)
-			? [raw]
-			: [];
-	for (const file of files) {
-		if (!file || typeof file !== "object" || Array.isArray(file)) continue;
-		const value = file as Record<string, unknown>;
-		const target = value.file ?? value.filePath ?? value.relativePath;
-		if (
-			path &&
-			typeof target === "string" &&
-			target !== path &&
-			!path.endsWith(`/${target}`)
-		)
-			continue;
-		const patch = value.patch ?? value.diff;
-		if (typeof patch === "string" && patch) return patch;
-	}
-	return "";
-}
-function patchStats(
-	patch: string,
-): { additions: number; deletions: number } | null {
-	if (!patch.trim()) return null;
-	let additions = 0;
-	let deletions = 0;
-	for (const line of patch.replace(/\r\n/g, "\n").split("\n")) {
-		if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
-		else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
-	}
-	return additions || deletions ? { additions, deletions } : null;
-}
-function fallbackToolDiff(item: ActivityItem): string {
-	const input = item.input;
-	if (!input) return "";
-	const patch = [input.patch, input.diff].find(
-		(value): value is string => typeof value === "string" && !!value.trim(),
-	);
-	if (patch) return patch;
-	const chunkLists = [input.edits, input.ReplacementChunks].filter(
-		Array.isArray,
-	);
-	for (const list of chunkLists) {
-		const sections: string[] = [];
-		for (const entry of list) {
-			if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-			const record = entry as Record<string, unknown>;
-			const before = [
-				record.old_string,
-				record.oldString,
-				record.oldText,
-				record.TargetContent,
-				record.Target,
-			].find((value): value is string => typeof value === "string");
-			const after = [
-				record.new_string,
-				record.newString,
-				record.newText,
-				record.ReplacementContent,
-				record.Replacement,
-			].find((value): value is string => typeof value === "string");
-			if (before !== undefined || after !== undefined) {
-				const removed = (before ?? "").split("\n").map((line) => `-${line}`);
-				const added = (after ?? "").split("\n").map((line) => `+${line}`);
-				sections.push(
-					[
-						...(before ? removed : []),
-						...(after !== undefined ? added : []),
-					].join("\n"),
-				);
+		if (direct) return direct;
+		const metadata = item.metadata?.filediff;
+		if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
+			const diff = metadata as Record<string, unknown>;
+			for (const key of ["file", "filePath", "relativePath"]) {
+				if (typeof diff[key] === "string" && diff[key])
+					return diff[key] as string;
 			}
 		}
-		if (sections.length) return sections.join("\n");
+		return "";
 	}
-	const before = [
-		input.old_string,
-		input.oldString,
-		input.oldText,
-		input.TargetContent,
-		input.Target,
-	].find((value): value is string => typeof value === "string");
-	const after = [
-		input.new_string,
-		input.newString,
-		input.newText,
-		input.ReplacementContent,
-		input.Replacement,
-	].find((value): value is string => typeof value === "string");
-	if (before !== undefined || after !== undefined) {
-		const removed = (before ?? "").split("\n").map((line) => `-${line}`);
-		const added = (after ?? "").split("\n").map((line) => `+${line}`);
-		return [
-			...(before ? removed : []),
-			...(after !== undefined ? added : []),
-		].join("\n");
+	function fileName(path: string) {
+		return path.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) || path;
 	}
-	const content = [
-		input.content,
-		input.Content,
-		input.CodeContent,
-		input.new_source,
-	].find(
-		(value): value is string => typeof value === "string" && !!value.trim(),
-	);
-	if (content !== undefined) {
-		const lines = content.split("\n");
-		const preview = lines.slice(0, 120).map((line) => `+${line}`);
-		if (lines.length > 120) preview.push(` ${lines.length - 120} more lines…`);
-		return preview.join("\n");
+	function activityKind(item: ActivityItem) {
+		const tool = item.tool.toLowerCase();
+		if (/shell|bash|command|exec|terminal/.test(tool)) return "command";
+		if (/search|grep|glob|find|list/.test(tool)) return "search";
+		if (
+			item.metadata?.filediff ||
+			/edit|write|patch|apply|file_change|create|delete|replace|sed_file/.test(
+				tool,
+			)
+		)
+			return "edit";
+		if (/read|view|open|cat/.test(tool)) return "read";
+		return "other";
 	}
-	return "";
-}
+	function activityLabel(item: ActivityItem) {
+		const kind = activityKind(item);
+		const path = filePath(item);
+		if (kind === "command") return `Ran ${command(item) || "command"}`;
+		if (kind === "read") return `Read ${path ? fileName(path) : "file"}`;
+		if (kind === "edit") return `Edited ${path || "file"}`;
+		if (kind === "search") {
+			const query = inputString(item, [
+				"query",
+				"pattern",
+				"glob",
+				"directory",
+				"DirectoryPath",
+				"path",
+			]);
+			const subject = query && query !== "." ? query : item.tool;
+			return `Searched ${subject}`;
+		}
+		return (item.tool ?? "Tool activity")
+			.replaceAll("_", " ")
+			.replace(/([a-z])([A-Z])/g, "$1 $2")
+			.replace(/^./, (letter) => letter.toUpperCase());
+	}
+	function diffStats(item: ActivityItem) {
+		const raw = item.metadata?.filediff;
+		const files = Array.isArray(item.metadata?.files)
+			? item.metadata.files
+			: raw && typeof raw === "object" && !Array.isArray(raw)
+				? [raw]
+				: [];
+		let additions = 0;
+		let deletions = 0;
+		let found = false;
+		for (const file of files) {
+			if (!file || typeof file !== "object" || Array.isArray(file)) continue;
+			const value = file as Record<string, unknown>;
+			if (typeof value.additions === "number") {
+				additions += value.additions;
+				found = true;
+			}
+			if (typeof value.deletions === "number") {
+				deletions += value.deletions;
+				found = true;
+			}
+		}
+		return !found ? null : { additions, deletions };
+	}
+	function command(item: ActivityItem) {
+		const direct = inputString(item, [
+			"CommandLine",
+			"commandLine",
+			"command",
+			"cmd",
+			"script",
+			"prompt",
+		]);
+		if (direct) return direct;
+		const attrs = item.input?.attributes;
+		if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) {
+			const attrText = inputString(
+				{ input: attrs as Record<string, unknown> } as ActivityItem,
+				["CommandLine", "commandLine", "command", "cmd", "script"],
+			);
+			if (attrText) return attrText;
+		}
+		const args = item.input?.args;
+		if (typeof args === "string" && args.trim()) return args.trim();
+		if (Array.isArray(args) && args.length)
+			return args.map((entry) => String(entry ?? "")).join(" ");
+		return "";
+	}
+	function patchText(item: ActivityItem, path: string) {
+		const raw = item.metadata?.filediff;
+		const files = Array.isArray(item.metadata?.files)
+			? item.metadata.files
+			: raw && typeof raw === "object" && !Array.isArray(raw)
+				? [raw]
+				: [];
+		for (const file of files) {
+			if (!file || typeof file !== "object" || Array.isArray(file)) continue;
+			const value = file as Record<string, unknown>;
+			const target = value.file ?? value.filePath ?? value.relativePath;
+			if (
+				path &&
+				typeof target === "string" &&
+				target !== path &&
+				!path.endsWith(`/${target}`)
+			)
+				continue;
+			const patch = value.patch ?? value.diff;
+			if (typeof patch === "string" && patch) return patch;
+		}
+		return "";
+	}
+	function patchStats(
+		patch: string,
+	): { additions: number; deletions: number } | null {
+		if (!patch.trim()) return null;
+		let additions = 0;
+		let deletions = 0;
+		for (const line of patch.replace(/\r\n/g, "\n").split("\n")) {
+			if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
+			else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+		}
+		return additions || deletions ? { additions, deletions } : null;
+	}
+	function fallbackToolDiff(item: ActivityItem): string {
+		const input = item.input;
+		if (!input) return "";
+		const patch = [input.patch, input.diff].find(
+			(value): value is string => typeof value === "string" && !!value.trim(),
+		);
+		if (patch) return patch;
+		const chunkLists = [input.edits, input.ReplacementChunks].filter(
+			Array.isArray,
+		);
+		for (const list of chunkLists) {
+			const sections: string[] = [];
+			for (const entry of list) {
+				if (!entry || typeof entry !== "object" || Array.isArray(entry))
+					continue;
+				const record = entry as Record<string, unknown>;
+				const before = [
+					record.old_string,
+					record.oldString,
+					record.oldText,
+					record.TargetContent,
+					record.Target,
+				].find((value): value is string => typeof value === "string");
+				const after = [
+					record.new_string,
+					record.newString,
+					record.newText,
+					record.ReplacementContent,
+					record.Replacement,
+				].find((value): value is string => typeof value === "string");
+				if (before !== undefined || after !== undefined) {
+					const removed = (before ?? "").split("\n").map((line) => `-${line}`);
+					const added = (after ?? "").split("\n").map((line) => `+${line}`);
+					sections.push(
+						[
+							...(before ? removed : []),
+							...(after !== undefined ? added : []),
+						].join("\n"),
+					);
+				}
+			}
+			if (sections.length) return sections.join("\n");
+		}
+		const before = [
+			input.old_string,
+			input.oldString,
+			input.oldText,
+			input.TargetContent,
+			input.Target,
+		].find((value): value is string => typeof value === "string");
+		const after = [
+			input.new_string,
+			input.newString,
+			input.newText,
+			input.ReplacementContent,
+			input.Replacement,
+		].find((value): value is string => typeof value === "string");
+		if (before !== undefined || after !== undefined) {
+			const removed = (before ?? "").split("\n").map((line) => `-${line}`);
+			const added = (after ?? "").split("\n").map((line) => `+${line}`);
+			return [
+				...(before ? removed : []),
+				...(after !== undefined ? added : []),
+			].join("\n");
+		}
+		const content = [
+			input.content,
+			input.Content,
+			input.CodeContent,
+			input.new_source,
+		].find(
+			(value): value is string => typeof value === "string" && !!value.trim(),
+		);
+		if (content !== undefined) {
+			const lines = content.split("\n");
+			const preview = lines.slice(0, 120).map((line) => `+${line}`);
+			if (lines.length > 120)
+				preview.push(` ${lines.length - 120} more lines…`);
+			return preview.join("\n");
+		}
+		return "";
+	}
 
-function permissionAction(request: PermissionRequest) {
-	const raw = request.command.trim();
-	const separator = raw.indexOf(":");
-	const tool = separator > 0 ? raw.slice(0, separator).trim() : raw;
-	let args: Record<string, unknown> = {};
-	if (separator > 0) {
+	function permissionAction(request: PermissionRequest) {
+		const raw = request.command.trim();
+		const separator = raw.indexOf(":");
+		const tool = separator > 0 ? raw.slice(0, separator).trim() : raw;
+		let args: Record<string, unknown> = {};
+		if (separator > 0) {
+			try {
+				const parsed: unknown = JSON.parse(raw.slice(separator + 1).trim());
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+					args = parsed as Record<string, unknown>;
+			} catch {
+				// Keep the provider tool name when its argument format is not JSON.
+			}
+		}
+		const path = [
+			args.Path,
+			args.path,
+			args.TargetFile,
+			args.filePath,
+			args.file_path,
+			args.target_file,
+			args.notebook_path,
+		].find(
+			(value): value is string => typeof value === "string" && !!value.trim(),
+		);
+		const normalizedTool = tool.toLowerCase();
+		const action = /read|view|open/.test(normalizedTool)
+			? "Read file"
+			: /edit|write|patch|create|delete|replace/.test(normalizedTool)
+				? "Edit file"
+				: /shell|bash|command|exec/.test(normalizedTool)
+					? "Run command"
+					: tool.replaceAll("_", " ");
+		return path ? `${action} · ${path}` : action;
+	}
+
+	async function decidePermission(
+		request: PermissionRequest,
+		decision: "allow_once" | "allow" | "deny",
+	) {
+		if (!onpermission || replyingToPermission) return;
+		replyingToPermission = request.id;
 		try {
-			const parsed: unknown = JSON.parse(raw.slice(separator + 1).trim());
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-				args = parsed as Record<string, unknown>;
-		} catch {
-			// Keep the provider tool name when its argument format is not JSON.
+			await onpermission(request.id, decision);
+		} finally {
+			replyingToPermission = "";
 		}
 	}
-	const path = [
-		args.Path,
-		args.path,
-		args.TargetFile,
-		args.filePath,
-		args.file_path,
-		args.target_file,
-		args.notebook_path,
-	].find(
-		(value): value is string => typeof value === "string" && !!value.trim(),
-	);
-	const normalizedTool = tool.toLowerCase();
-	const action = /read|view|open/.test(normalizedTool)
-		? "Read file"
-		: /edit|write|patch|create|delete|replace/.test(normalizedTool)
-			? "Edit file"
-			: /shell|bash|command|exec/.test(normalizedTool)
-				? "Run command"
-				: tool.replaceAll("_", " ");
-	return path ? `${action} · ${path}` : action;
-}
 
-async function decidePermission(
-	request: PermissionRequest,
-	decision: "allow_once" | "allow" | "deny",
-) {
-	if (!onpermission || replyingToPermission) return;
-	replyingToPermission = request.id;
-	try {
-		await onpermission(request.id, decision);
-	} finally {
-		replyingToPermission = "";
-	}
-}
+	$effect(() => {
+		if (streamedOutput.length >= output.length) output = streamedOutput;
+	});
 
-$effect(() => {
-	if (streamedOutput.length >= output.length) output = streamedOutput;
-});
+	$effect(() => {
+		const taskId = task.id;
+		void refreshOutput(taskId);
+		if (!active) return;
+		const timer = window.setInterval(() => void refreshOutput(taskId), 2500);
+		return () => window.clearInterval(timer);
+	});
 
-$effect(() => {
-	const taskId = task.id;
-	void refreshOutput(taskId);
-	if (!active) return;
-	const timer = window.setInterval(() => void refreshOutput(taskId), 2500);
-	return () => window.clearInterval(timer);
-});
+	$effect(() => {
+		if (!active) return;
+		const timer = window.setInterval(() => (now = Date.now()), 1000);
+		return () => window.clearInterval(timer);
+	});
 
-$effect(() => {
-	if (!active) return;
-	const timer = window.setInterval(() => (now = Date.now()), 1000);
-	return () => window.clearInterval(timer);
-});
+	const elapsed = $derived.by(() => {
+		if (!task.startedAt) return "Starting";
+		const started = Date.parse(task.startedAt);
+		if (!Number.isFinite(started)) return "Running";
+		const seconds = Math.max(0, Math.floor((now - started) / 1000));
+		return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+	});
 
-const elapsed = $derived.by(() => {
-	if (!task.startedAt) return "Starting";
-	const started = Date.parse(task.startedAt);
-	if (!Number.isFinite(started)) return "Running";
-	const seconds = Math.max(0, Math.floor((now - started) / 1000));
-	return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-});
-
-async function refreshOutput(taskId = task.id) {
-	try {
-		const result = await daemon.getOutput(taskId);
-		if (task.id !== taskId) return;
-		const outputText = typeof result?.output === "string" ? result.output : "";
-		if (outputText.length >= output.length) {
-			output = outputText.slice(-12000);
-			outputError = "";
+	async function refreshOutput(taskId = task.id) {
+		try {
+			const result = await daemon.getOutput(taskId);
+			if (task.id !== taskId) return;
+			const outputText =
+				typeof result?.output === "string" ? result.output : "";
+			if (outputText.length >= output.length) {
+				output = outputText.slice(-12000);
+				outputError = "";
+			}
+			if (result.activities?.length) snapshotActivities = result.activities;
+		} catch (reason) {
+			outputError =
+				reason instanceof Error
+					? reason.message
+					: "Output is not available yet.";
 		}
-		if (result.activities?.length) snapshotActivities = result.activities;
-	} catch (reason) {
-		outputError =
-			reason instanceof Error ? reason.message : "Output is not available yet.";
 	}
-}
 
-async function cancel() {
-	if (!canCancel || cancelling) return;
-	cancelling = true;
-	try {
-		await oncancel?.(task.id);
-	} finally {
-		cancelling = false;
+	async function cancel() {
+		if (!canCancel || cancelling) return;
+		cancelling = true;
+		try {
+			await oncancel?.(task.id);
+		} finally {
+			cancelling = false;
+		}
 	}
-}
 </script>
 
 <section
@@ -673,56 +680,58 @@ async function cancel() {
 			{/if}
 		</section>
 
-		<section
-			class="overflow-hidden rounded-xl border bg-card/40"
-			aria-label="Assistant response"
-		>
-			<div
-				class="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground"
+		{#if !hideEmptyAssistant || output.trim() || (outputError && !active)}
+			<section
+				class="overflow-hidden rounded-xl border bg-card/40"
+				aria-label="Assistant response"
 			>
-				<Bot size={14} />Assistant<span class="ml-auto"
-					>{active ? "Live" : statusLabel}</span
+				<div
+					class="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground"
 				>
-			</div>
-			{#if output}<div
-					class="max-h-[36vh] overflow-auto whitespace-pre-wrap break-words px-4 py-3 text-sm leading-6 text-foreground"
-				>
-					{output}
+					<Bot size={14} />Assistant<span class="ml-auto"
+						>{active ? "Live" : statusLabel}</span
+					>
 				</div>
-			{:else if active}<div class="flex items-start gap-3 px-4 py-5 text-sm">
-					{#if permissionPending}<CircleAlert
-							size={16}
-							class="mt-0.5 shrink-0 text-amber-300"
-						/>{:else}<LoaderCircle
-							size={16}
-							class="mt-0.5 shrink-0 animate-spin text-sky-300"
-						/>{/if}
-					<div>
-						<p class="font-medium text-foreground">
-							{permissionPending
-								? "Waiting for your permission"
-								: `Loom is working… · ${elapsed}`}
-						</p>
-						<p class="mt-1 text-xs leading-5 text-muted-foreground">
-							{permissionPending
-								? "Respond to the permission request above to resume this task."
-								: "The activity log and response will update as the task progresses."}
-						</p>
+				{#if output}<div
+						class="max-h-[36vh] overflow-auto whitespace-pre-wrap break-words px-4 py-3 text-sm leading-6 text-foreground"
+					>
+						{output}
 					</div>
-				</div>
-			{:else if task.status === "queued" || task.status === "ready"}<p
-					class="px-4 py-5 text-sm text-muted-foreground"
-				>
-					Waiting for the task run to start.
-				</p>
-			{:else}<p class="px-4 py-5 text-sm text-muted-foreground">
-					No provider output was recorded for this run.
-				</p>{/if}
-			{#if outputError && !output}<p
-					class="border-t border-white/10 px-4 py-2 text-xs text-muted-foreground"
-				>
-					{outputError}
-				</p>{/if}
-		</section>
+				{:else if active}<div class="flex items-start gap-3 px-4 py-5 text-sm">
+						{#if permissionPending}<CircleAlert
+								size={16}
+								class="mt-0.5 shrink-0 text-amber-300"
+							/>{:else}<LoaderCircle
+								size={16}
+								class="mt-0.5 shrink-0 animate-spin text-sky-300"
+							/>{/if}
+						<div>
+							<p class="font-medium text-foreground">
+								{permissionPending
+									? "Waiting for your permission"
+									: `Loom is working… · ${elapsed}`}
+							</p>
+							<p class="mt-1 text-xs leading-5 text-muted-foreground">
+								{permissionPending
+									? "Respond to the permission request above to resume this task."
+									: "The activity log and response will update as the task progresses."}
+							</p>
+						</div>
+					</div>
+				{:else if task.status === "queued" || task.status === "ready"}<p
+						class="px-4 py-5 text-sm text-muted-foreground"
+					>
+						Waiting for the task run to start.
+					</p>
+				{:else}<p class="px-4 py-5 text-sm text-muted-foreground">
+						No provider output was recorded for this run.
+					</p>{/if}
+				{#if outputError && !output}<p
+						class="border-t border-white/10 px-4 py-2 text-xs text-muted-foreground"
+					>
+						{outputError}
+					</p>{/if}
+			</section>
+		{/if}
 	</div>
 </section>

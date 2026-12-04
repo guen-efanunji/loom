@@ -316,12 +316,7 @@ export type AutomationPlan = {
 	title: string;
 	summary: string;
 	status:
-		| "draft"
-		| "validated"
-		| "approved"
-		| "executing"
-		| "completed"
-		| "failed";
+		"draft" | "validated" | "approved" | "executing" | "completed" | "failed";
 	convertedAt: string | null;
 	approvedAt: string | null;
 	errorMessage: string | null;
@@ -341,6 +336,7 @@ export type AutomationPlanDetail = {
 	progress: {
 		total: number;
 		done: number;
+		readyToMerge?: number;
 		running: number;
 		ready: number;
 		blocked: number;
@@ -352,6 +348,92 @@ export type AutomationPlanDetail = {
 		model?: { providerID: string; modelID: string };
 		startedAt: number;
 	} | null;
+};
+
+export type AutopilotAgent = {
+	id: string;
+	label: string;
+	role: string;
+	roleDescription: string | null;
+	provider: string;
+	modelId: string | null;
+	systemInstructions: string;
+	executionMode: string;
+	approvalPolicy: string;
+	projectId: string | null;
+	skills: Array<{
+		id: string;
+		name: string;
+		instructions: string;
+	}>;
+};
+
+export type AutopilotTask = {
+	id: string;
+	projectId: string;
+	planId: string | null;
+	title: string;
+	description: string;
+	prompt: string;
+	status: TaskStatus;
+	priority: "low" | "medium" | "high";
+	targetBranch: string | null;
+	acceptanceCriteria: string[];
+	suggestedFiles: string[];
+	blockedBy: string[];
+	assignedAgent: {
+		id: string;
+		label: string;
+		role: string;
+		provider: string;
+		modelId: string | null;
+		approvalPolicy?: string;
+	} | null;
+	latestRun: {
+		id: string;
+		status: string;
+		effectiveProvider: string | null;
+		effectiveModel: string | null;
+		outputSha: string | null;
+		errorMessage: string | null;
+		startedAt: string | null;
+		completedAt: string | null;
+	} | null;
+	latestReview: {
+		id: string;
+		status: string;
+		reviewerIdentity: string;
+		createdAt: string;
+	} | null;
+	errorMessage: string | null;
+	createdAt: string;
+	startedAt: string | null;
+	completedAt: string | null;
+};
+
+export type AutopilotRun = {
+	plan: AutomationPlan & { autoMerge?: boolean };
+	draft: Array<
+		PlanTaskDraft & {
+			id: string;
+			planId: string;
+		}
+	>;
+	tasks: AutopilotTask[];
+	progress: AutomationPlanDetail["progress"];
+	activity?: AutomationPlanDetail["activity"];
+};
+
+export type AutopilotChanges = {
+	totalFiles: number;
+	files: Array<{ path: string; taskTitle: string; taskStatus: string }>;
+	taskDiffs: Array<{
+		taskId: string;
+		title: string;
+		status: string;
+		diff: string;
+		files: string[];
+	}>;
 };
 
 export type Task = {
@@ -644,6 +726,16 @@ export async function request<T>(path: string, init: RequestInit = {}) {
 }
 
 export const daemon = {
+	providerUsage: (id: string) =>
+		request<{
+			provider: string;
+			windows: Array<{
+				label: string;
+				remainingPercent: number;
+				resetsAt: number | null;
+			}>;
+			message?: string;
+		}>(`/api/providers/${encodeURIComponent(id)}/usage`),
 	listProjects: () => request<Project[]>("/api/projects"),
 	listDirectories: (path?: string, showHidden = false) => {
 		const params = new URLSearchParams();
@@ -1057,6 +1149,11 @@ export const daemon = {
 			method: "PUT",
 			body: JSON.stringify(input),
 		}),
+	setCustomAgentStatus: (id: string, status: "active" | "disabled") =>
+		request<Record<string, unknown>>(`/api/agents/${encodeURIComponent(id)}/status`, {
+			method: "PATCH",
+			body: JSON.stringify({ status }),
+		}),
 	deleteCustomAgent: (id: string) =>
 		request<void>(`/api/agents/${encodeURIComponent(id)}`, {
 			method: "DELETE",
@@ -1322,6 +1419,88 @@ export const daemon = {
 		}),
 	deletePlan: (id: string) =>
 		request<void>(`/api/plans/${id}`, { method: "DELETE" }),
+	getProjectAutopilot: (projectId: string) =>
+		request<{ agents: AutopilotAgent[]; runs: AutopilotRun[] }>(
+			`/api/projects/${encodeURIComponent(projectId)}/autopilot`,
+		),
+	launchAutopilot: (
+		projectId: string,
+		input: {
+			task: string;
+			agentIds?: string[];
+			model?: { providerID: string; modelID: string };
+			targetBranch?: string;
+			autoMerge?: boolean;
+		},
+	) =>
+		request<{
+			planId: string;
+			status: string;
+			agents: Array<{ id: string; label: string; role: string }>;
+		}>(`/api/projects/${encodeURIComponent(projectId)}/autopilot`, {
+			method: "POST",
+			body: JSON.stringify(input),
+		}),
+	getAutopilotRun: (planId: string) =>
+		request<AutopilotRun>(`/api/autopilot/${encodeURIComponent(planId)}`),
+	cancelAutopilotRun: (planId: string) =>
+		request<{ cancelled: boolean }>(
+			`/api/autopilot/${encodeURIComponent(planId)}/cancel`,
+			{ method: "POST" },
+		),
+	retryAutopilotRun: (planId: string) =>
+		request<{ retried: string }>(
+			`/api/autopilot/${encodeURIComponent(planId)}/retry`,
+			{ method: "POST" },
+		),
+	resumeAutopilotRun: (planId: string) =>
+		request<{ resumed: boolean; startedTaskIds: string[] }>(
+			`/api/autopilot/${encodeURIComponent(planId)}/resume`,
+			{ method: "POST" },
+		),
+	enableAgentAutoWrite: (agentId: string) =>
+		request<{ id: string; approvalPolicy: string }>(
+			`/api/autopilot/agents/${encodeURIComponent(agentId)}/auto-write`,
+			{ method: "POST" },
+		),
+	approveAndMergeAutopilotTask: (planId: string, taskId: string) =>
+		request<
+			| { merged: true; head?: string; alreadyCompleted?: boolean }
+			| { merged: false; conflict: { taskId: string; files: string[] } }
+		>(
+			`/api/autopilot/${encodeURIComponent(planId)}/tasks/${encodeURIComponent(taskId)}/approve-and-merge`,
+			{ method: "POST" },
+		),
+	mergeAllAutopilotRun: (planId: string) =>
+		request<{
+			merged: string[];
+			conflicts: Array<{ taskId: string; files: string[] }>;
+			errors: Array<{ taskId: string; message: string }>;
+		}>(`/api/autopilot/${encodeURIComponent(planId)}/merge-all`, {
+			method: "POST",
+		}),
+	setAutopilotAutoMerge: (planId: string, enabled: boolean) =>
+		request<{ autoMerge: boolean }>(
+			`/api/autopilot/${encodeURIComponent(planId)}/auto-merge`,
+			{ method: "POST", body: JSON.stringify({ enabled }) },
+		),
+	getAutopilotChanges: (planId: string) =>
+		request<AutopilotChanges>(
+			`/api/autopilot/${encodeURIComponent(planId)}/changes`,
+		),
+	reviseAutopilotRun: (
+		planId: string,
+		input: {
+			feedback: string;
+			agentIds?: string[];
+			model?: { providerID: string; modelID: string };
+			autoMerge?: boolean;
+		},
+	) =>
+		request<{ planId: string; status: string }>(
+			`/api/autopilot/${encodeURIComponent(planId)}/revise`,
+			{ method: "POST", body: JSON.stringify(input) },
+		),
 	getAutomationSettings: () =>
 		request<{ automationMode: "review" | "auto-create" | "auto-start" }>(
 			"/api/automation/settings",

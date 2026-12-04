@@ -10,8 +10,8 @@ Rules:
 - Preserve explicit constraints from the user.
 - Do not invent requirements.
 - Do not add features explicitly excluded by the user.
-- Prefer independently executable tasks where practical.
-- Identify dependencies explicitly.
+- Prefer independently executable tasks where practical; when the user asks for multiple separate pages, modules, or features that do not depend on each other, create one parallel task per page/feature with empty dependencies ([]) and a shared parallelGroup so each runs in its own isolated branch simultaneously.
+- Identify dependencies explicitly only when a task truly requires output from an earlier task.
 - Avoid micro-tasks.
 - Avoid tasks that are too broad.
 - Every task must have measurable acceptance criteria.

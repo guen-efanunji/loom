@@ -468,11 +468,10 @@
 	}
 	async function toggleAgent(agent: Agent) {
 		try {
-			await daemon.updateCustomAgent(agent.id, {
-				...agent,
-				status: agent.status === "active" ? "disabled" : "active",
-				skills: agent.skills.map((s) => ({ ...s })),
-			});
+			await daemon.setCustomAgentStatus(
+				agent.id,
+				agent.status === "active" ? "disabled" : "active",
+			);
 			await reload();
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : "Unable to update agent");
