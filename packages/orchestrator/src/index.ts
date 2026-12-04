@@ -897,6 +897,13 @@ export class TaskOrchestrator {
 	}
 
 	async retry(taskId: string): Promise<{ id: string }> {
+		const initial = await this.requireTask(taskId);
+		if (
+			this.active.has(taskId) &&
+			["failed", "cancelled"].includes(initial.status)
+		) {
+			await this.scheduler.wait(taskId).catch(() => {});
+		}
 		if (this.active.has(taskId))
 			throw new Error(
 				"Task is still stopping; retry when the current run ends",
@@ -919,6 +926,7 @@ export class TaskOrchestrator {
 			taskId,
 			status: "queued",
 			retryOfRunId: previous?.id ?? null,
+			attemptNumber: (previous?.attemptNumber ?? 1) + 1,
 		});
 		if (!run) throw new Error("Agent run repository is unavailable");
 		await this.publishRun(run, {});
@@ -1557,12 +1565,14 @@ export class TaskOrchestrator {
 		runId: string,
 	): Promise<void> {
 		if (this.automaticReviewsInFlight.has(taskId)) return;
-		const task = await this.requireTask(taskId);
-		if (task.status !== "completed") return;
-		const policy = await this.getReviewPolicy(task.projectId);
-		if (policy.mode !== "automatic" || !policy.reviewerExecutorJson) return;
 		this.automaticReviewsInFlight.add(taskId);
 		try {
+			// Ensure scheduler teardown/lease release completes before automatic review or repairs.
+			await this.scheduler.wait(taskId).catch(() => {});
+			const task = await this.requireTask(taskId);
+			if (task.status !== "completed") return;
+			const policy = await this.getReviewPolicy(task.projectId);
+			if (policy.mode !== "automatic" || !policy.reviewerExecutorJson) return;
 			await this.publishRunProgress(
 				taskId,
 				runId,
@@ -1936,6 +1946,7 @@ export class TaskOrchestrator {
 				taskId,
 				status: "queued",
 				retryOfRunId: previousRun?.id ?? null,
+				attemptNumber: (previousRun?.attemptNumber ?? 1) + 1,
 			});
 			if (!run)
 				throw new Error(

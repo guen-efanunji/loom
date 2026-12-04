@@ -213,6 +213,19 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
 		async enqueue(taskId, retry = false) {
 			if (shuttingDown) throw new Error("Scheduler is shut down");
 			if (
+				retry &&
+				dispatching.has(taskId) &&
+				["completed", "failed", "cancelled"].includes(
+					tasks.get(taskId)?.state ?? "",
+				)
+			) {
+				await new Promise<void>((resolve) => {
+					const current = waiters.get(taskId) ?? [];
+					current.push(() => resolve());
+					waiters.set(taskId, current);
+				});
+			}
+			if (
 				pending.has(taskId) ||
 				dispatching.has(taskId) ||
 				(tasks.has(taskId) && !retry)

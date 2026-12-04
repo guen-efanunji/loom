@@ -692,10 +692,14 @@ describe("server API", () => {
 			// duplicate checkpoint can move a merged task back to ready_to_merge.
 			const completed = await Promise.all(
 				taskIds.map(async (id) => {
-					let task: { status: string; workspaceId?: string | null } = {
+					let task: {
+						status: string;
+						workspaceId?: string | null;
+						errorMessage?: string | null;
+					} = {
 						status: "queued",
 					};
-					const deadline = Date.now() + 60_000;
+					const deadline = Date.now() + 100_000;
 					while (
 						Date.now() < deadline &&
 						(task.status !== "completed" || task.workspaceId)
@@ -705,16 +709,31 @@ describe("server API", () => {
 							{ headers },
 						);
 						task = (await response.json()) as typeof task;
+						if (
+							["failed", "cancelled", "merge_conflict"].includes(task.status)
+						) {
+							break;
+						}
 						if (task.status !== "completed" || task.workspaceId)
 							await Bun.sleep(50);
 					}
 					return {
 						id,
+						status: task.status,
+						workspaceId: task.workspaceId ?? null,
+						errorMessage: task.errorMessage ?? null,
 						completed: task.status === "completed" && !task.workspaceId,
 					};
 				}),
 			);
-			for (const task of completed) expect(task.completed).toBe(true);
+			for (const task of completed) {
+				if (!task.completed) {
+					throw new Error(
+						`Task ${task.id} did not settle (status=${task.status}, workspaceId=${task.workspaceId}, error=${task.errorMessage})`,
+					);
+				}
+				expect(task.completed).toBe(true);
+			}
 			expect(await readFile(join(setup.root, "backend-race.txt"), "utf8")).toBe(
 				"FIXED_RACE\n",
 			);

@@ -426,10 +426,32 @@ export async function validateRepository(
 export class WorktreeManager {
 	private readonly runner: CommandRunner;
 	private readonly home: string;
+	private readonly repoLocks = new Map<string, Promise<void>>();
 
 	constructor(options: { runner?: CommandRunner; home?: string } = {}) {
 		this.runner = options.runner ?? createCommandRunner();
 		this.home = options.home ?? homedir();
+	}
+
+	private async withRepoLock<T>(
+		repoPath: string,
+		fn: () => Promise<T>,
+	): Promise<T> {
+		const key = resolve(repoPath);
+		const prev = this.repoLocks.get(key) ?? Promise.resolve();
+		const next = prev.then(fn, fn);
+		const guard = next.then(
+			() => undefined,
+			() => undefined,
+		);
+		this.repoLocks.set(key, guard);
+		try {
+			return await next;
+		} finally {
+			if (this.repoLocks.get(key) === guard) {
+				this.repoLocks.delete(key);
+			}
+		}
 	}
 
 	async create(input: WorktreeInput): Promise<Workspace> {
@@ -520,12 +542,14 @@ export class WorktreeManager {
 				throw error;
 		}
 		await mkdir(dirname(path), { recursive: true });
-		await runGit(
-			this.runner,
-			baseCommit
-				? ["worktree", "add", "-b", branch, path, baseCommit]
-				: ["worktree", "add", "--orphan", "-b", branch, path],
-			repository.path,
+		await this.withRepoLock(repository.path, () =>
+			runGit(
+				this.runner,
+				baseCommit
+					? ["worktree", "add", "-b", branch, path, baseCommit]
+					: ["worktree", "add", "--orphan", "-b", branch, path],
+				repository.path,
+			),
 		);
 		try {
 			await this.ensureExcluded(path, ["/.loom-worktree.json"]);
@@ -868,10 +892,12 @@ export class WorktreeManager {
 					{ path: workspace.path, status: remaining },
 				);
 			}
-			await runGit(
-				this.runner,
-				["worktree", "remove", "--force", workspace.path],
-				workspace.projectPath,
+			await this.withRepoLock(workspace.projectPath, () =>
+				runGit(
+					this.runner,
+					["worktree", "remove", "--force", workspace.path],
+					workspace.projectPath,
+				),
 			);
 		} catch (error) {
 			if (metadata !== undefined && (await isDirectory(workspace.path)))
@@ -891,17 +917,19 @@ export class WorktreeManager {
 	): Promise<void> {
 		await this.assertWorkspacePath(workspace);
 		await rm(join(workspace.path, ".loom-worktree.json"), { force: true });
-		await runGit(
-			this.runner,
-			["worktree", "remove", "--force", workspace.path],
-			workspace.projectPath,
-		);
-		if (options.deleteBranch)
+		await this.withRepoLock(workspace.projectPath, async () => {
 			await runGit(
 				this.runner,
-				["branch", "-D", workspace.branch],
+				["worktree", "remove", "--force", workspace.path],
 				workspace.projectPath,
-			).catch(() => undefined);
+			);
+			if (options.deleteBranch)
+				await runGit(
+					this.runner,
+					["branch", "-D", workspace.branch],
+					workspace.projectPath,
+				).catch(() => undefined);
+		});
 	}
 
 	async preflightMerge(workspace: Workspace): Promise<MergePreflight> {
@@ -1337,10 +1365,12 @@ export class WorktreeManager {
 			this.home,
 		);
 		await mkdir(dirname(integrationPath), { recursive: true });
-		await runGit(
-			this.runner,
-			["worktree", "add", "--detach", integrationPath, repository.head],
-			repository.path,
+		await this.withRepoLock(repository.path, () =>
+			runGit(
+				this.runner,
+				["worktree", "add", "--detach", integrationPath, repository.head],
+				repository.path,
+			),
 		);
 		let candidateHead = "";
 		try {
@@ -1410,25 +1440,31 @@ export class WorktreeManager {
 					},
 				);
 			if (currentBranch === targetBranch) {
-				await runGit(
-					this.runner,
-					["merge", "--ff-only", candidateHead],
-					repository.path,
+				await this.withRepoLock(repository.path, () =>
+					runGit(
+						this.runner,
+						["merge", "--ff-only", candidateHead],
+						repository.path,
+					),
 				);
 			} else {
-				await runGit(
-					this.runner,
-					["update-ref", targetRef, candidateHead, repository.head],
-					repository.path,
+				await this.withRepoLock(repository.path, () =>
+					runGit(
+						this.runner,
+						["update-ref", targetRef, candidateHead, repository.head],
+						repository.path,
+					),
 				);
 			}
 		} finally {
 			if (await isDirectory(integrationPath)) {
 				try {
-					await runGit(
-						this.runner,
-						["worktree", "remove", integrationPath],
-						repository.path,
+					await this.withRepoLock(repository.path, () =>
+						runGit(
+							this.runner,
+							["worktree", "remove", integrationPath],
+							repository.path,
+						),
 					);
 				} catch {}
 			}

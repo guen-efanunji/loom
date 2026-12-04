@@ -207,7 +207,7 @@ export function agentRunRepository(db: Database) {
 		getByTaskId(taskId: string) {
 			return db.query.agentRuns.findFirst({
 				where: eq(agentRuns.taskId, taskId),
-				orderBy: desc(agentRuns.startedAt),
+				orderBy: [desc(agentRuns.attemptNumber), desc(agentRuns.startedAt)],
 			});
 		},
 		listUnfinished() {
