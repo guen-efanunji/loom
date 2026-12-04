@@ -22,6 +22,7 @@ const build = Bun.spawn(
 		"tsc",
 		"-b",
 		"--force",
+		"packages/protocol",
 		"packages/distribution",
 		"packages/automation",
 		"packages/db",

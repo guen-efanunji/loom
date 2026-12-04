@@ -133,18 +133,22 @@ export const FIGCRAFT_SPEC_CONTRACT = [
 	"```json",
 	"[",
 	'  {"command":"node.create","params":{"type":"frame","name":"Screen Root","x":0,"y":0,"width":1440,"height":900,"props":{"layout":"vertical","padding":[32,32,32,32],"gap":24,"fills":[{"type":"solid","color":"#F8FAFC"}]},"children":[',
-	'    {"type":"frame","name":"Header","props":{"sizingH":"fill","sizingV":"hug","layout":"horizontal","mainAlign":"spaceBetween","crossAlign":"center","padding":[16,24,16,24],"cornerRadius":12,"fills":[{"type":"solid","color":"#FFFFFF"}],"strokes":[{"type":"solid","color":"#E2E8F0"}],"strokeWeight":1},"children":[',
-	'      {"type":"text","text":"Page Title","props":{"fontSize":20,"fontWeight":600,"fills":[{"type":"solid","color":"#0F172A"}]}},',
-	'      {"type":"frame","name":"Primary CTA","props":{"layout":"horizontal","padding":[10,18,10,18],"cornerRadius":8,"fills":[{"type":"solid","color":"#2563EB"}]},"children":[{"type":"text","text":"Action","props":{"fontSize":14,"fontWeight":600,"fills":[{"type":"solid","color":"#FFFFFF"}]}}]}',
+	'    {"type":"frame","name":"Header","props":{"sizingH":"fill","sizingV":"hug","layout":"horizontal","mainAlign":"spaceBetween","crossAlign":"center","padding":[16,24,16,24],"cornerRadius":12,"fills":[{"type":"solid","color":"#FFFFFF"}],"strokes":[{"type":"solid","color":"#E2E8F0"}],"strokeWeight":1,"effects":[{"type":"dropShadow","color":"#0F172A0F","offset":[0,4],"radius":16,"spread":0}]},"children":[',
+	'      {"type":"frame","name":"Brand Group","props":{"sizingH":"hug","sizingV":"hug","layout":"horizontal","crossAlign":"center","gap":12,"fills":[]},"children":[',
+	'        {"type":"text","text":"Page Title","props":{"fontSize":20,"fontWeight":600,"fills":[{"type":"solid","color":"#0F172A"}]}}',
+	"      ]},",
+	'      {"type":"frame","name":"Primary CTA","props":{"sizingH":"hug","sizingV":"hug","layout":"horizontal","mainAlign":"center","crossAlign":"center","padding":[12,20,12,20],"cornerRadius":8,"fills":[{"type":"solid","color":"#047857"}]},"children":[{"type":"text","text":"Action","props":{"fontSize":14,"fontWeight":600,"fills":[{"type":"solid","color":"#FFFFFF"}]}}]}',
 	"    ]}",
 	"  ]}}",
 	"]",
 	"```",
-	"FigCraft rules:",
-	"- Always use 4px-grid spacing & padding (8, 12, 16, 20, 24, 32, 40, 48) and consistent cornerRadius (6, 8, 12, 16, 999).",
-	'- Use Auto Layout (`layout: "vertical" | "horizontal" | "grid"`, `sizingH: "fill" | "hug" | "fixed"`, `sizingV: "hug" | "fill" | "fixed"`, `gap`, `padding`, `mainAlign`, `crossAlign`).',
-	"- Use hex `#RRGGBB` or `#RRGGBBAA` colors with strong WCAG AA contrast (>= 4.5:1 for body text).",
-	"- Use realistic, domain-specific copy in the user's language (no Lorem Ipsum).",
+	"FigCraft precision rules (MUST follow so audit score is >= 95/100):",
+	'- ALWAYS set `"fills": []` on transparent layout/wrapper frames (rows, columns, field groups, headers). Omitting `fills` paints a solid white box.',
+	'- ALWAYS specify `"sizingH"` (`"fill"` | `"hug"` | `"fixed"`) and `"sizingV"` (`"hug"` | `"fill"` | `"fixed"`) on nested frames. Full-width cards, form groups, inputs, dividers, and multi-line headings/paragraphs inside vertical stacks MUST use `"sizingH": "fill"`.',
+	"- Keep typography disciplined (4-5 consistent sizes total, e.g. 12, 14, 16, 24, 36).",
+	"- Always use 4px-grid spacing & padding (8, 12, 16, 20, 24, 32, 40) and consistent cornerRadius (6, 8, 12, 16, 999).",
+	"- Use hex `#RRGGBB` or `#RRGGBBAA` colors with strong WCAG AA contrast (>= 4.5:1; for dark-green buttons/badges with white text use `#047857` or `#0F766E` rather than pastel green).",
+	"- Use subtle elevation (`effects` dropShadow with `offset: [0, 8]`, subtle `strokes`), realistic domain copy in the user's language (no Lorem Ipsum), and rich multi-section UI details (KPI tiles, cards, avatars, navigation, status pills, vector icons via `type: \"vector\"` + `path`).",
 	"- Note: FigCraft automatically runs `design.fix` and `design.audit` on your output.",
 ].join("\n");
 
@@ -230,7 +234,7 @@ export function buildRefinePrompt(input: {
 					"Current FigCraft command spec:",
 					input.previousFigCraftJson!.trim(),
 					"",
-					"Revise the FigCraft JSON command spec directly (keeping unaffected layers intact) and return one complete `<!-- figcraft: SHORT_TITLE | WIDTHxHEIGHT -->` block with the updated JSON command array.",
+					"Do not call tools, run shell commands, read or write files, or create or edit project files. Revise the FigCraft JSON command spec directly (keeping unaffected layers intact) and return one complete `<!-- figcraft: SHORT_TITLE | WIDTHxHEIGHT -->` block with the updated JSON command array.",
 					FIGCRAFT_SPEC_CONTRACT,
 				]
 			: [
@@ -249,6 +253,7 @@ export function buildDesignAssistantPrompt(input: {
 	context?: ProjectContext;
 	projectName?: string;
 	projectPath?: string;
+	useFigCraft?: boolean;
 }): string {
 	const context = input.context;
 	const name = input.projectName ?? context?.projectName;
@@ -302,7 +307,12 @@ export function buildDesignAssistantPrompt(input: {
 	lines.push(
 		"",
 		"Craft requirements (apply only to DESIGN replies):",
-		DESIGN_CRAFT_PROMPT,
+		...(input.useFigCraft
+			? [
+					"In DESIGN mode, produce screens using the FigCraft Precision Output Format below (`<!-- figcraft: SHORT_TITLE | WIDTHxHEIGHT -->` + JSON command array) instead of raw HTML.",
+					FIGCRAFT_SPEC_CONTRACT,
+				]
+			: [DESIGN_CRAFT_PROMPT]),
 	);
 	return lines.join("\n");
 }

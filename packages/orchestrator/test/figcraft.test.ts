@@ -10,6 +10,7 @@ import {
 	findFigCraftCli,
 	hasFigCraftSpec,
 	inspectFigCraftNode,
+	normalizeFigCraftCommands,
 } from "../src/figcraft";
 
 describe("FigCraft engine", () => {
@@ -141,6 +142,109 @@ describe("FigCraft engine", () => {
 			});
 			expect(fixed.html).toContain("Sistem Antrian Rumah Sakit");
 			expect(fixed.audit.score).toBeGreaterThanOrEqual(80);
+		} finally {
+			await rm(rootDir, { recursive: true, force: true });
+		}
+	});
+
+	test("normalizes omitted fills/sizing and avoids flex column squishing", async () => {
+		const normalized = normalizeFigCraftCommands(
+			[
+				{
+					command: "node.create",
+					params: {
+						type: "frame",
+						name: "Root",
+						props: {
+							layout: "horizontal",
+							fills: [{ type: "solid", color: "#0F172A" }],
+							effects: [
+								{
+									type: "dropShadow",
+									color: "#00000020",
+									offset: { x: 0, y: 8 },
+									radius: 24,
+								},
+							],
+						},
+						children: [
+							{
+								type: "frame",
+								name: "Transparent Stack",
+								props: { layout: "vertical", gap: 12 },
+								children: [
+									{
+										type: "text",
+										text: "Judul panjang antrian pasien rumah sakit yang harus wrap rapi.",
+										props: {
+											fontSize: 24,
+											fills: [{ type: "solid", color: "#FFFFFF" }],
+										},
+									},
+									{
+										type: "frame",
+										name: "Field Input",
+										props: {
+											sizingH: "fill",
+											layout: "horizontal",
+											padding: [12, 16, 12, 16],
+											fills: [{ type: "solid", color: "#FFFFFF" }],
+										},
+										children: [
+											{
+												type: "text",
+												text: "nama@email.com",
+												props: {
+													fontSize: 14,
+													fills: [{ type: "solid", color: "#475569" }],
+												},
+											},
+										],
+									},
+								],
+							},
+						],
+					},
+				},
+			],
+			{ width: 1440, height: 900 },
+		);
+
+		const rootParams = normalized[0]?.params as Record<string, unknown>;
+		expect(rootParams.width).toBe(1440);
+		expect(rootParams.height).toBe(900);
+		const rootProps = rootParams.props as Record<string, unknown>;
+		const effs = rootProps.effects as Array<Record<string, unknown>>;
+		expect(effs[0]?.offset).toEqual([0, 8]);
+
+		const stack = (rootParams.children as Array<Record<string, unknown>>)[0]!;
+		const stackProps = stack.props as Record<string, unknown>;
+		expect(stackProps.fills).toEqual([]);
+		expect(stackProps.sizingV).toBe("hug");
+
+		const headline = (stack.children as Array<Record<string, unknown>>)[0]!;
+		expect((headline.props as Record<string, unknown>).sizingH).toBe("fill");
+
+		const cli = findFigCraftCli();
+		if (!cli) return;
+
+		const rootDir = await mkdtemp(join(tmpdir(), "loom-figcraft-norm-"));
+		try {
+			const compiled = await compileFigCraftScreen({
+				projectId: "proj-norm",
+				nodeId: "node-norm",
+				title: "Normalized Layout",
+				width: 1440,
+				height: 900,
+				rootDir,
+				commands: normalized,
+			});
+			const clipped = compiled.audit.findings.filter(
+				(f) => f.rule === "layout.clipped",
+			);
+			expect(clipped).toHaveLength(0);
+			// Vertical parent child with sizingH=fill must stretch width without flex:1 1 0% vertical squish
+			expect(compiled.html).toContain("width:100%;align-self:stretch;min-width:0");
 		} finally {
 			await rm(rootDir, { recursive: true, force: true });
 		}

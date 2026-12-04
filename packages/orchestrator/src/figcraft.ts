@@ -322,6 +322,7 @@ type SceneNode = {
 	opacity?: number;
 	clip?: boolean;
 	characters?: string;
+	path?: string;
 	children?: Array<number | string>;
 	transform?: number[];
 	fills?: Array<{
@@ -347,7 +348,7 @@ type SceneNode = {
 		type?: string;
 		visible?: boolean;
 		color?: { r?: number; g?: number; b?: number; a?: number };
-		offset?: { x?: number; y?: number };
+		offset?: { x?: number; y?: number } | [number, number];
 		x?: number;
 		y?: number;
 		radius?: number;
@@ -434,8 +435,12 @@ function shadowsCss(node: SceneNode): string | null {
 	for (const eff of effects) {
 		if (!eff || eff.visible === false) continue;
 		if (eff.type === "dropShadow" || eff.type === "drop_shadow") {
-			const x = eff.offset?.x ?? eff.x ?? 0;
-			const y = eff.offset?.y ?? eff.y ?? 4;
+			const x = Array.isArray(eff.offset)
+				? (eff.offset[0] ?? 0)
+				: (eff.offset?.x ?? eff.x ?? 0);
+			const y = Array.isArray(eff.offset)
+				? (eff.offset[1] ?? 4)
+				: (eff.offset?.y ?? eff.y ?? 4);
 			const blur = eff.radius ?? eff.blur ?? 12;
 			const spread = eff.spread ?? 0;
 			shadows.push(
@@ -446,10 +451,238 @@ function shadowsCss(node: SceneNode): string | null {
 	return shadows.length ? shadows.join(", ") : null;
 }
 
+type LayoutMode = "vertical" | "horizontal" | "grid" | "none";
+
+function descendantNeedsFillH(node: Record<string, unknown>): boolean {
+	const props =
+		node.props && typeof node.props === "object"
+			? (node.props as Record<string, unknown>)
+			: {};
+	if (props.sizingH === "fill" || node.sizingH === "fill") return true;
+	const type = String(node.type ?? "frame").toLowerCase();
+	if (type === "text") {
+		const txt = String(node.text ?? node.characters ?? "");
+		return txt.length > 20;
+	}
+	const children = Array.isArray(node.children) ? node.children : [];
+	return children.some(
+		(child) =>
+			Boolean(child) &&
+			typeof child === "object" &&
+			descendantNeedsFillH(child as Record<string, unknown>),
+	);
+}
+
+function normalizeEffects(rawEffects: unknown): unknown {
+	if (!Array.isArray(rawEffects)) return rawEffects;
+	return rawEffects.map((item) => {
+		if (!item || typeof item !== "object") return item;
+		const eff = item as Record<string, unknown>;
+		const rawOffset = eff.offset;
+		const offset: [number, number] = Array.isArray(rawOffset)
+			? [Number(rawOffset[0] ?? 0), Number(rawOffset[1] ?? 6)]
+			: rawOffset && typeof rawOffset === "object"
+				? [
+						Number((rawOffset as { x?: unknown }).x ?? 0),
+						Number((rawOffset as { y?: unknown }).y ?? 6),
+					]
+				: [Number(eff.x ?? 0), Number(eff.y ?? 6)];
+		const out: Record<string, unknown> = {
+			type: eff.type ?? "dropShadow",
+			color: eff.color ?? "#0F172A18",
+			offset,
+			radius: Number(eff.radius ?? eff.blur ?? 16),
+			spread: Number(eff.spread ?? 0),
+		};
+		if (typeof eff.visible === "boolean") out.visible = eff.visible;
+		return out;
+	});
+}
+
+function normalizeNodeTree(
+	raw: Record<string, unknown>,
+	isRoot: boolean,
+	parentLayout: string | undefined,
+	parentSizingH: string | undefined,
+	canvasWidth: number,
+	canvasHeight: number,
+): Record<string, unknown> {
+	const node: Record<string, unknown> = { ...raw };
+	const type = String(node.type ?? "frame").toLowerCase();
+	const props: Record<string, unknown> =
+		node.props && typeof node.props === "object"
+			? { ...(node.props as Record<string, unknown>) }
+			: {};
+
+	if (props.effects !== undefined) {
+		props.effects = normalizeEffects(props.effects);
+	}
+
+	if (type === "frame" || type === "component") {
+		// FigCraft's `node.create` gives frames an opaque solid #FFFFFF fill
+		// whenever `fills` is omitted. Default non-root frames without fills to
+		// transparent (`fills: []`) so layout containers never paint white boxes
+		// over dark panels or trick `design.fix` into darkening light text.
+		if (
+			!isRoot &&
+			props.fills === undefined &&
+			props.fill === undefined &&
+			node.fills === undefined &&
+			node.fill === undefined
+		) {
+			props.fills = [];
+		}
+
+		if (isRoot) {
+			if (node.x === undefined && props.x === undefined) node.x = 0;
+			if (node.y === undefined && props.y === undefined) node.y = 0;
+			if (node.width === undefined && props.width === undefined) {
+				node.width = canvasWidth;
+			}
+			if (node.height === undefined && props.height === undefined) {
+				node.height = canvasHeight;
+			}
+			if (
+				props.fills === undefined &&
+				props.fill === undefined &&
+				node.fills === undefined &&
+				node.fill === undefined
+			) {
+				props.fills = [{ type: "solid", color: "#FFFFFF" }];
+			}
+		}
+
+		const layoutMode =
+			typeof props.layout === "string"
+				? props.layout
+				: props.layout && typeof props.layout === "object"
+					? String((props.layout as { mode?: unknown }).mode ?? "")
+					: undefined;
+
+		const children = Array.isArray(node.children) ? node.children : [];
+
+		// Infer sizingH/sizingV when omitted on auto-layout child frames so
+		// FigCraft never leaves them stuck at its 100x100 default box size.
+		if (
+			!isRoot &&
+			node.width === undefined &&
+			props.width === undefined &&
+			props.sizingH === undefined
+		) {
+			if (parentLayout === "vertical") {
+				if (
+					layoutMode &&
+					(props.mainAlign === "spaceBetween" ||
+						children.some(
+							(child) =>
+								Boolean(child) &&
+								typeof child === "object" &&
+								descendantNeedsFillH(child as Record<string, unknown>),
+						))
+				) {
+					props.sizingH = "fill";
+				} else {
+					props.sizingH = "hug";
+				}
+			} else if (parentLayout === "horizontal") {
+				if (
+					layoutMode &&
+					(props.mainAlign === "spaceBetween" ||
+						children.some(
+							(child) =>
+								Boolean(child) &&
+								typeof child === "object" &&
+								descendantNeedsFillH(child as Record<string, unknown>),
+						))
+				) {
+					props.sizingH = "fill";
+				} else {
+					props.sizingH = "hug";
+				}
+			}
+		}
+
+		if (
+			!isRoot &&
+			node.height === undefined &&
+			props.height === undefined &&
+			props.sizingV === undefined &&
+			layoutMode
+		) {
+			props.sizingV = "hug";
+		}
+
+		const effectiveSh =
+			typeof props.sizingH === "string" ? props.sizingH : parentSizingH;
+		node.props = props;
+		if (children.length) {
+			node.children = children.map((child) =>
+				child && typeof child === "object"
+					? normalizeNodeTree(
+							child as Record<string, unknown>,
+							false,
+							layoutMode,
+							effectiveSh,
+							canvasWidth,
+							canvasHeight,
+						)
+					: child,
+			);
+		}
+		return node;
+	}
+
+	if (type === "text") {
+		const txt = String(node.text ?? node.characters ?? "");
+		if (
+			parentLayout === "vertical" &&
+			parentSizingH !== "hug" &&
+			node.width === undefined &&
+			props.width === undefined &&
+			props.sizingH === undefined &&
+			txt.length > 20
+		) {
+			props.sizingH = "fill";
+			if (props.textAutoResize === undefined) {
+				props.textAutoResize = "height";
+			}
+		}
+		node.props = props;
+		return node;
+	}
+
+	node.props = props;
+	return node;
+}
+
+export function normalizeFigCraftCommands(
+	commands: FigCraftCommand[],
+	canvas: { width: number; height: number },
+): FigCraftCommand[] {
+	return commands.map((cmd, index) => {
+		if (cmd.command !== "node.create" || !cmd.params) return cmd;
+		const params = cmd.params as Record<string, unknown>;
+		const hasExplicitParent =
+			params.parent !== undefined && params.parent !== null;
+		const isRoot = !hasExplicitParent && index <= 1;
+		return {
+			...cmd,
+			params: normalizeNodeTree(
+				params,
+				isRoot,
+				undefined,
+				undefined,
+				canvas.width,
+				canvas.height,
+			),
+		};
+	});
+}
+
 function renderSceneNode(
 	nodeId: string,
 	nodes: Record<string, SceneNode>,
-	parentHasLayout: boolean,
+	parentLayoutMode: LayoutMode,
 	isRoot = false,
 ): string {
 	const node = nodes[nodeId];
@@ -464,6 +697,7 @@ function renderSceneNode(
 		styles.push(`opacity:${node.opacity}`);
 	}
 
+	const parentHasLayout = parentLayoutMode !== "none";
 	const tx = Array.isArray(node.transform) ? (node.transform[4] ?? 0) : 0;
 	const ty = Array.isArray(node.transform) ? (node.transform[5] ?? 0) : 0;
 	const isAbs = !isRoot && (!parentHasLayout || node.child_layout?.absolute);
@@ -481,20 +715,46 @@ function renderSceneNode(
 		const fontFamily = node.style?.font_family
 			? `'${node.style.font_family}', system-ui, -apple-system, sans-serif`
 			: "system-ui, -apple-system, sans-serif";
+		let lineHeight = "1.4";
+		if (node.style?.line_height?.value) {
+			lineHeight =
+				node.style.line_height.unit === "percent"
+					? (node.style.line_height.value / 100).toFixed(2)
+					: `${node.style.line_height.value}px`;
+		}
 		styles.push(
 			`color:${textColor}`,
 			`font-size:${fontSize}px`,
 			`font-weight:${fontWeight}`,
 			`font-family:${fontFamily}`,
 			"margin:0",
-			"line-height:1.4",
+			`line-height:${lineHeight}`,
 		);
+		if (
+			node.style?.letter_spacing?.value &&
+			node.style.letter_spacing.value !== 0
+		) {
+			styles.push(
+				node.style.letter_spacing.unit === "percent"
+					? `letter-spacing:${(node.style.letter_spacing.value / 100).toFixed(3)}em`
+					: `letter-spacing:${node.style.letter_spacing.value}px`,
+			);
+		}
 		if (node.style?.text_align) {
 			styles.push(`text-align:${node.style.text_align}`);
 		}
 		if (node.child_layout?.sizing_h === "fill") {
-			styles.push("width:100%");
-		} else if (!parentHasLayout && typeof node.width === "number" && node.width > 0) {
+			if (parentLayoutMode === "horizontal") {
+				styles.push("flex:1 1 0%", "min-width:0");
+			} else {
+				styles.push("width:100%", "align-self:stretch");
+			}
+			styles.push("white-space:normal", "overflow-wrap:anywhere");
+		} else if (
+			!parentHasLayout &&
+			typeof node.width === "number" &&
+			node.width > 0
+		) {
 			styles.push(`max-width:${Math.ceil(node.width + 8)}px`);
 		}
 		if (node.style?.case === "upper") styles.push("text-transform:uppercase");
@@ -509,14 +769,50 @@ function renderSceneNode(
 		return `<p ${attrs} style="${styles.join(";")}">${content}</p>`;
 	}
 
+	if (type === "vector" && typeof node.path === "string" && node.path.trim()) {
+		const w = Math.max(8, Math.round(node.width ?? 24));
+		const h = Math.max(8, Math.round(node.height ?? 24));
+		const fill = firstVisibleFillCss(node) ?? "currentColor";
+		const stroke = node.strokes?.find((s) => s && s.visible !== false)?.color
+			? rgbaToCss(node.strokes.find((s) => s && s.visible !== false)?.color)
+			: "none";
+		const strokeW = node.stroke_weight ?? node.strokeWeight ?? 1.5;
+		styles.push(`width:${w}px`, `height:${h}px`, "flex-shrink:0", "display:block");
+		return `<svg ${attrs} width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="${styles.join(";")}"><path d="${escapeHtml(node.path)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}"/></svg>`;
+	}
+
 	const sizingH = node.child_layout?.sizing_h ?? "fixed";
 	const sizingV = node.child_layout?.sizing_v ?? "fixed";
 
 	if (isRoot) {
-		styles.push("width:100%", `min-height:${Math.round(node.height ?? 900)}px`);
-	} else {
+		styles.push(
+			"width:100%",
+			"height:100%",
+			`min-height:${Math.round(node.height ?? 900)}px`,
+		);
+	} else if (parentLayoutMode === "vertical") {
 		if (sizingH === "fill") {
-			styles.push("width:100%", "flex:1 1 0%", "min-width:0");
+			styles.push("width:100%", "align-self:stretch", "min-width:0");
+		} else if (sizingH === "hug") {
+			styles.push("width:fit-content", "max-width:100%", "flex-shrink:0");
+		} else if (typeof node.width === "number" && node.width > 0) {
+			styles.push(
+				`width:${Math.round(node.width)}px`,
+				"max-width:100%",
+				"flex-shrink:0",
+			);
+		}
+
+		if (sizingV === "fill") {
+			styles.push("flex:1 1 0%", "min-height:0");
+		} else if (sizingV === "hug") {
+			styles.push("height:auto", "flex-shrink:0");
+		} else if (typeof node.height === "number" && node.height > 0) {
+			styles.push(`height:${Math.round(node.height)}px`, "flex-shrink:0");
+		}
+	} else if (parentLayoutMode === "horizontal") {
+		if (sizingH === "fill") {
+			styles.push("flex:1 1 0%", "min-width:0");
 		} else if (sizingH === "hug") {
 			styles.push("width:fit-content", "flex-shrink:0");
 		} else if (typeof node.width === "number" && node.width > 0) {
@@ -524,11 +820,27 @@ function renderSceneNode(
 		}
 
 		if (sizingV === "fill") {
+			styles.push("align-self:stretch", "height:auto");
+		} else if (sizingV === "hug") {
+			styles.push("height:auto");
+		} else if (typeof node.height === "number" && node.height > 0) {
+			styles.push(`height:${Math.round(node.height)}px`, "flex-shrink:0");
+		}
+	} else {
+		if (sizingH === "fill") {
+			styles.push("width:100%", "min-width:0");
+		} else if (sizingH === "hug") {
+			styles.push("width:fit-content");
+		} else if (typeof node.width === "number" && node.width > 0) {
+			styles.push(`width:${Math.round(node.width)}px`);
+		}
+
+		if (sizingV === "fill") {
 			styles.push("height:100%", "min-height:0");
 		} else if (sizingV === "hug") {
 			styles.push("height:auto");
 		} else if (typeof node.height === "number" && node.height > 0) {
-			styles.push(`min-height:${Math.round(node.height)}px`);
+			styles.push(`height:${Math.round(node.height)}px`);
 		}
 	}
 
@@ -555,10 +867,15 @@ function renderSceneNode(
 
 	if (node.clip) styles.push("overflow:hidden");
 
-	const layoutMode = node.layout?.mode;
-	const hasLayout = Boolean(layoutMode && layoutMode !== "none");
-	if (hasLayout) {
-		if (layoutMode === "grid") {
+	const rawLayout = node.layout?.mode;
+	const ownLayoutMode: LayoutMode =
+		rawLayout === "vertical" ||
+		rawLayout === "horizontal" ||
+		rawLayout === "grid"
+			? rawLayout
+			: "none";
+	if (ownLayoutMode !== "none") {
+		if (ownLayoutMode === "grid") {
 			const cols = Math.max(1, node.layout?.grid_columns ?? 2);
 			styles.push(
 				"display:grid",
@@ -568,7 +885,7 @@ function renderSceneNode(
 		} else {
 			styles.push(
 				"display:flex",
-				`flex-direction:${layoutMode === "horizontal" ? "row" : "column"}`,
+				`flex-direction:${ownLayoutMode === "horizontal" ? "row" : "column"}`,
 				`justify-content:${alignToCss(node.layout?.main_align)}`,
 				`align-items:${alignToCss(node.layout?.cross_align)}`,
 				`gap:${node.layout?.gap ?? 0}px`,
@@ -582,7 +899,9 @@ function renderSceneNode(
 	}
 
 	const childrenHtml = (node.children ?? [])
-		.map((childId) => renderSceneNode(String(childId), nodes, hasLayout, false))
+		.map((childId) =>
+			renderSceneNode(String(childId), nodes, ownLayoutMode, false),
+		)
 		.join("");
 
 	return `<div ${attrs} style="${styles.join(";")}">${childrenHtml}</div>`;
@@ -596,7 +915,7 @@ export function renderFigCraftSceneToHtml(
 	const page = scene.nodes[pageId];
 	const rootIds = (page?.children ?? []).map(String);
 	const bodyContent = rootIds
-		.map((id, idx) => renderSceneNode(id, scene.nodes, false, idx === 0))
+		.map((id, idx) => renderSceneNode(id, scene.nodes, "none", idx === 0))
 		.join("");
 
 	const pageBg = page?.fills?.[0]?.color
@@ -615,6 +934,7 @@ export function renderFigCraftSceneToHtml(
     margin: 0;
     padding: 0;
     width: 100%;
+    height: 100%;
     min-height: 100%;
     background: ${pageBg};
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -622,6 +942,7 @@ export function renderFigCraftSceneToHtml(
   }
   .fc-canvas-root {
     width: 100%;
+    height: 100%;
     min-height: ${options.height}px;
     position: relative;
   }
@@ -737,12 +1058,16 @@ export async function compileFigCraftScreen(input: {
 	const hasConfigure = input.commands.some(
 		(c) => c.command === "design.configure",
 	);
-	const userCommands = input.commands.filter(
+	const rawUserCommands = input.commands.filter(
 		(c) =>
 			!["file.save", "file.saveAs", "file.open", "design.audit", "design.fix"].includes(
 				c.command,
 			),
 	);
+	const userCommands = normalizeFigCraftCommands(rawUserCommands, {
+		width: input.width,
+		height: input.height,
+	});
 
 	const pipeline: FigCraftCommand[] = [
 		...(hasConfigure

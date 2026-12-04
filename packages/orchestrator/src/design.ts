@@ -853,6 +853,9 @@ export class DesignService {
 			existingFigCraft?.hasArtifact && existingFigCraft.commands.length
 				? JSON.stringify(existingFigCraft.commands, null, 2)
 				: undefined;
+		const useFigCraftForRefine = Boolean(
+			previousFigCraftJson && engine !== "html",
+		);
 		if (mode === "refine" && message && node.html)
 			return {
 				prompt:
@@ -863,7 +866,9 @@ export class DesignService {
 						resizeRequested:
 							frame !== storedFrame || mentionsCanvasSize(message),
 						previousHtml: node.html,
-						previousFigCraftJson,
+						previousFigCraftJson: useFigCraftForRefine
+							? previousFigCraftJson
+							: undefined,
 						projectName: project.name,
 						projectPath: project.path,
 					}) +
@@ -872,7 +877,7 @@ export class DesignService {
 					attachmentReferences +
 					referencedUrls,
 				images: references.images,
-				useFigCraft: Boolean(previousFigCraftJson),
+				useFigCraft: useFigCraftForRefine,
 			};
 		return {
 			prompt:
@@ -1393,8 +1398,22 @@ export class DesignService {
 			model: modelLabel(input.model),
 		});
 		try {
+			const hasVisualReference =
+				Boolean(
+					input.attachments?.some((attachment) =>
+						attachment.mime.startsWith("image/"),
+					) || /@?[\w.-]+\.(png|jpe?g|webp|svg)\b/i.test(message),
+				) &&
+				/\b(referensi|contoh|ikuti|tirukan|mirip|sesuaikan|gunakan|pakai|follow|match|reference)\b/i.test(
+					message,
+				) &&
+				!/^(apa|apakah|bagaimana|kenapa|mengapa|bisakah|menurutmu)\b/i.test(
+					message,
+				);
 			const intent =
-				target?.html || isExplicitNewDesignRequest(message)
+				target?.html ||
+				isExplicitNewDesignRequest(message) ||
+				hasVisualReference
 					? "design"
 					: looksLikeDesignRequest(message)
 						? // Ambiguous ("bisa ganti warnanya?") - ask the model to arbitrate.
@@ -1498,6 +1517,7 @@ export class DesignService {
 				input.model,
 				images,
 				userTurn.id,
+				input.engine,
 			);
 
 			const question = parseDesignQuestions(reply);
@@ -1590,6 +1610,7 @@ export class DesignService {
 		model: RuntimeModel | undefined,
 		images: Array<{ mime: string; data: string }>,
 		userTurnId: string,
+		engine?: DesignEngine,
 	): Promise<string> {
 		const conversationKey = `${project.id}\0${model?.providerID ?? "default"}\0${model?.modelID ?? "default"}`;
 		const previous = this.chatTurns.get(conversationKey);
@@ -1602,6 +1623,7 @@ export class DesignService {
 				images,
 				userTurnId,
 				conversationKey,
+				engine,
 			);
 		})();
 		const settled = turn.then(
@@ -1623,6 +1645,7 @@ export class DesignService {
 		images: Array<{ mime: string; data: string }>,
 		userTurnId: string,
 		conversationKey: string,
+		engine?: DesignEngine,
 	): Promise<string> {
 		const isCustomProvider =
 			model?.providerID.startsWith("loom_custom_") === true;
@@ -1646,6 +1669,8 @@ export class DesignService {
 		try {
 			let prompt = userText;
 			const isStatelessProvider = Boolean(model && runtime !== this.runtime);
+			const useFigCraft =
+				engine !== "html" && (await getFigCraftStatus()).available;
 			if (isStatelessProvider) {
 				const context = await this.fileContext(project).catch(() => undefined);
 				const messages = await this.store.listMessages(project.id);
@@ -1662,6 +1687,7 @@ export class DesignService {
 					context,
 					projectName: project.name,
 					projectPath: project.path,
+					useFigCraft,
 				})}\n\n${previous ? `Conversation so far:\n${previous}\n\n` : ""}User message:\n${userText}`;
 			} else if (seed) {
 				const context = await this.fileContext(project).catch(() => undefined);
@@ -1669,6 +1695,7 @@ export class DesignService {
 					context,
 					projectName: project.name,
 					projectPath: project.path,
+					useFigCraft,
 				})}\n\nUser message:\n${userText}`;
 			}
 			return await this.runChatPrompt(
@@ -1778,11 +1805,16 @@ export class DesignService {
 			});
 			await this.store.updateNode(extra, { html: screen.html });
 		}
+		const baseSummary = designChatSummary(reply, screens);
+		const auditNote =
+			typeof primary.auditScore === "number"
+				? ` (FigCraft Audit: ${Math.round(primary.auditScore)}/100)`
+				: "";
 		await this.store.addMessage({
 			projectId: project.id,
 			nodeId: id,
 			role: "assistant",
-			text: designChatSummary(reply, screens),
+			text: `${baseSummary}${auditNote}`,
 			model: modelLabel(model),
 		});
 		return id;

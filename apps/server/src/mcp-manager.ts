@@ -772,26 +772,25 @@ async function discover(project?: Project) {
 			file: figcraftBin,
 			status: "available",
 		});
-		servers.push({
-			id: "loom:builtin:figcraft",
-			name: "figcraft",
-			runtime: "loom",
-			scope: "builtin",
-			file: figcraftBin,
-			transport: "stdio",
-			enabled: true,
-			command: figcraftBin,
-			args: [
-				"mcp",
-				"--headless",
-				"--automation-read-root",
-				fcRoot,
-				"--automation-write-root",
-				fcRoot,
-			],
-			url: undefined,
-			envKeys: [],
-		});
+		const figcraftSummary = summarizeServer(
+			"loom",
+			"builtin",
+			"FigCraft CLI",
+			"figcraft",
+			{
+				command: figcraftBin,
+				args: [
+					"mcp",
+					"--headless",
+					"--automation-read-root",
+					fcRoot,
+					"--automation-write-root",
+					fcRoot,
+				],
+				enabled: true,
+			},
+		);
+		if (figcraftSummary) servers.push(figcraftSummary);
 	}
 	const clipped = servers.length > serverLimit;
 	return {

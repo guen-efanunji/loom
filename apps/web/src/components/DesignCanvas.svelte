@@ -571,10 +571,16 @@ window.parent.postMessage({loom:"design-picker-ready",id:ID},"*");})();<\/script
 		}
 	}
 
+	let figcraftVersionByNode = $state<Record<string, string>>({});
+
 	$effect(() => {
 		const sel = selected;
 		if (sel && sel.status === "ready") {
-			void loadFigCraftForNode(sel.id);
+			const sig = `${sel.durationMs ?? ""}:${sel.html?.length ?? 0}`;
+			if (figcraftVersionByNode[sel.id] !== sig) {
+				figcraftVersionByNode = { ...figcraftVersionByNode, [sel.id]: sig };
+				void loadFigCraftForNode(sel.id, true);
+			}
 		}
 	});
 
@@ -732,6 +738,9 @@ window.parent.postMessage({loom:"design-picker-ready",id:ID},"*");})();<\/script
 				selectedId = result.nodeId;
 				selectedByUser = Boolean(target);
 				refiningNodeId = "";
+				void load().then(() => {
+					if (!target) fit();
+				});
 			} else if (result.kind === "question") pendingQuestion = result.question;
 			thinking = false;
 			pending = [];
@@ -1820,7 +1829,7 @@ Dialogs handle their own Escape, so skip while one is open. -->
 			{:else if selected && selectedByUser}
 				<div
 					data-canvas-ui
-					class="absolute top-3 left-1/2 flex max-w-[94%] -translate-x-1/2 items-center gap-1 rounded-xl border bg-card/95 py-1 pr-1 pl-2 shadow-lg backdrop-blur"
+					class="absolute top-3 left-1/2 flex max-w-[94%] -translate-x-1/2 flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border bg-card/95 py-1 pr-1 pl-2 shadow-lg backdrop-blur"
 				>
 					{#if renaming}
 						<Input
@@ -1924,16 +1933,16 @@ Dialogs handle their own Escape, so skip while one is open. -->
 							</p>
 						</Popover.Content>
 					</Popover.Root>
-					<span class="mx-1 h-5 w-px bg-border"></span>
+					<span class="mx-1 h-5 w-px shrink-0 bg-border"></span>
 					<a
 						href={`/?project=${encodeURIComponent(projectId)}&design=${encodeURIComponent(selected.id)}`}
-						class="inline-flex h-7 items-center rounded-md px-2 text-[11px] hover:bg-accent hover:text-accent-foreground"
+						class="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md px-2 text-[11px] hover:bg-accent hover:text-accent-foreground"
 						>View full agent session</a
 					>
 					<Button
 						variant="secondary"
 						size="sm"
-						class="h-7 gap-1.5 text-[11px]"
+						class="h-7 shrink-0 gap-1.5 whitespace-nowrap text-[11px]"
 						onclick={focusChat}
 						disabled={!selected.html || selected.status !== "ready"}
 						><Sparkles size={12} />Refine</Button
@@ -1941,7 +1950,7 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					<Button
 						variant={elementPick === selected.id ? "secondary" : "ghost"}
 						size="sm"
-						class="h-7 gap-1.5 text-[11px]"
+						class="h-7 shrink-0 gap-1.5 whitespace-nowrap text-[11px]"
 						aria-pressed={elementPick === selected.id}
 						aria-label="Pick an element inside this design to refine"
 						title="Pick an element inside this design to refine it"
@@ -1954,7 +1963,7 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					<Button
 						variant="ghost"
 						size="sm"
-						class="h-7 gap-1.5 text-[11px]"
+						class="h-7 shrink-0 gap-1.5 whitespace-nowrap text-[11px]"
 						onclick={openPreview}
 						><Monitor size={12} /><span class="hidden sm:inline">Preview</span
 						></Button
@@ -1963,7 +1972,7 @@ Dialogs handle their own Escape, so skip while one is open. -->
 						<Button
 							variant={nodePreviewMode[selected.id] === "svg" ? "secondary" : "ghost"}
 							size="sm"
-							class="h-7 gap-1.5 text-[11px]"
+							class="h-7 shrink-0 gap-1.5 whitespace-nowrap text-[11px]"
 							title="Beralih antara Interactive DOM dan render vektor FigCraft"
 							onclick={() => {
 								const next =
@@ -1986,7 +1995,7 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					<Button
 						variant="ghost"
 						size="sm"
-						class="h-7 gap-1.5 text-[11px]"
+						class="h-7 shrink-0 gap-1.5 whitespace-nowrap text-[11px]"
 						onclick={() => askPublish(selected)}
 						disabled={publishing || selected.status !== "ready"}
 						><Upload size={12} /><span class="hidden sm:inline">Publish</span
