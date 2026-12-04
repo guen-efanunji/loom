@@ -22,7 +22,7 @@
     },
     "apps/cli": {
       "name": "@loom/cli",
-      "version": "0.5.7",
+      "version": "0.6.0",
       "bin": {
         "loom": "dist/index.js",
       },
@@ -202,7 +202,7 @@
     },
     "packages/distribution": {
       "name": "@loom/distribution",
-      "version": "0.5.7",
+      "version": "0.6.0",
       "dependencies": {
         "zod": "catalog:",
       },

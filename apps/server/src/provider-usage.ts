@@ -33,7 +33,7 @@ export async function readCodexUsage(): Promise<ProviderUsage> {
 				id: 1,
 				method: "initialize",
 				params: {
-					clientInfo: { name: "loom", version: "0.5.7" },
+					clientInfo: { name: "loom", version: "0.6.0" },
 					capabilities: {},
 				},
 			}) + "\n",
