@@ -1,5 +1,11 @@
 <script lang="ts">
-	import { Bot, Columns3, Film, MessageSquare, Sparkles } from "@lucide/svelte";
+	import {
+		Bot,
+		Columns3,
+		MessageSquare,
+		Sparkles,
+		Workflow,
+	} from "@lucide/svelte";
 	import type { Snippet } from "svelte";
 	import type { Project } from "$lib/daemon";
 
@@ -9,7 +15,7 @@
 		children,
 	}: {
 		project: Project;
-		active: "canvas" | "video";
+		active: "canvas" | "pipeline";
 		children: Snippet;
 	} = $props();
 	const views = $derived([
@@ -33,9 +39,9 @@
 		},
 		{
 			label: "Pipeline",
-			href: `/project/${project.id}/video`,
-			icon: Film,
-			key: "video",
+			href: `/project/${project.id}/pipeline`,
+			icon: Workflow,
+			key: "pipeline",
 		},
 		{
 			label: "Autopilot",

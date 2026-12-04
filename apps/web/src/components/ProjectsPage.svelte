@@ -9,7 +9,6 @@
 		EllipsisVertical,
 		FileCode,
 		FileDiff as FileDiffIcon,
-		Film,
 		Folder,
 		FolderPlus,
 		GitBranch,
@@ -34,6 +33,7 @@
 		Trash2,
 		TriangleAlert,
 		Upload,
+		Workflow,
 		X,
 	} from "@lucide/svelte";
 	import { onMount, tick, untrack } from "svelte";
@@ -3653,10 +3653,10 @@
 									>Canvas</span
 								></a
 							><a
-								href={`/project/${selectedProject.id}/video`}
+								href={`/project/${selectedProject.id}/pipeline`}
 								class="inline-flex h-9 items-center gap-1.5 sm:gap-2 rounded-lg px-2 sm:px-3 text-xs font-medium text-white/50 transition hover:text-white/80"
 								aria-label="Pipeline"
-								><Film size={14} /><span class="hidden sm:inline">Pipeline</span
+								><Workflow size={14} /><span class="hidden sm:inline">Pipeline</span
 								></a
 							><a
 								href={`/project/${selectedProject.id}/autopilot`}

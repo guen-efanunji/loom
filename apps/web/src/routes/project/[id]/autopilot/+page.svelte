@@ -9,7 +9,6 @@
 		Columns3,
 		FileCode,
 		FileDiff,
-		Film,
 		GitBranch,
 		GitMerge,
 		LoaderCircle,
@@ -24,6 +23,7 @@
 		Square,
 		Terminal,
 		Trash2,
+		Workflow,
 		X,
 	} from "@lucide/svelte";
 	import { onDestroy, onMount } from "svelte";
@@ -1088,9 +1088,9 @@
 					><Sparkles size={16} />Canvas</a
 				>
 				<a
-					href={`/project/${project.id}/video`}
+					href={`/project/${project.id}/pipeline`}
 					class="flex items-center gap-2 rounded-lg px-3 py-2 text-muted-foreground hover:bg-accent hover:text-foreground"
-					><Film size={16} />Pipeline</a
+					><Workflow size={16} />Pipeline</a
 				>
 				<span
 					aria-current="page"
@@ -1142,7 +1142,7 @@
 						>Canvas</a
 					>
 					<a
-						href={`/project/${project.id}/video`}
+						href={`/project/${project.id}/pipeline`}
 						class="shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
 						>Pipeline</a
 					>
