@@ -1453,6 +1453,16 @@ export const daemon = {
 			`/api/autopilot/${encodeURIComponent(planId)}/retry`,
 			{ method: "POST" },
 		),
+	retryAutopilotTask: (planId: string, taskId: string) =>
+		request<{ retried: boolean; taskId: string }>(
+			`/api/autopilot/${encodeURIComponent(planId)}/tasks/${encodeURIComponent(taskId)}/retry`,
+			{ method: "POST" },
+		),
+	deleteAutopilotRun: (planId: string) =>
+		request<{ deleted: boolean; planId: string }>(
+			`/api/autopilot/${encodeURIComponent(planId)}`,
+			{ method: "DELETE" },
+		),
 	resumeAutopilotRun: (planId: string) =>
 		request<{ resumed: boolean; startedTaskIds: string[] }>(
 			`/api/autopilot/${encodeURIComponent(planId)}/resume`,

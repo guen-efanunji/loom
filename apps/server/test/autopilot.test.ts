@@ -645,4 +645,170 @@ describe("autopilot server workflow", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	test("retries cancelled autopilot runs and individual cancelled tasks, and deletes finished/cancelled runs", async () => {
+		const root = await createRepository();
+		const home = await mkdtemp(join(tmpdir(), "loom-autopilot-cancel-retry-"));
+		const database = createDb({
+			DATABASE_URL: `file:${join(home, "state.db")}`,
+		});
+		const repos = repositories(database);
+		const project = await repos.projects.create({
+			id: "project-cancel-retry",
+			name: "cancel-retry-repo",
+			path: root,
+			defaultBranch: "main",
+		});
+		const runtime = new AutopilotFakeRuntime();
+		const orchestrator = new TaskOrchestrator({
+			...repos,
+			reviews: repos.taskReviews,
+			artifacts: repos.taskArtifacts,
+			integrationLeases: repos.integrationLeases,
+			worktree: new WorktreeManager({ home }),
+			outputLog: { write: async () => {} },
+			runtime,
+			reviewPolicies: repos.reviewPolicies,
+		});
+		const daemon = await createApp({
+			config,
+			database,
+			orchestrator,
+			plannerRuntime: runtime,
+			startOpenCode: false,
+			initializeProviders: false,
+		});
+
+		const call = (path: string, init: RequestInit = {}) =>
+			daemon.app.request(path, {
+				...init,
+				headers: {
+					Authorization: "Bearer test-token",
+					...(init.body ? { "Content-Type": "application/json" } : {}),
+					...init.headers,
+				},
+			});
+
+		try {
+			await database.insert(customAgents).values([
+				{
+					id: "agent-be-cr",
+					projectId: project.id,
+					label: "Backend Agent",
+					role: "backend",
+					provider: "opencode",
+					status: "active",
+					allowKanban: true,
+					approvalPolicy: "task_scoped_write",
+				},
+				{
+					id: "agent-fe-cr",
+					projectId: project.id,
+					label: "Frontend Agent",
+					role: "frontend",
+					provider: "opencode",
+					status: "active",
+					allowKanban: true,
+					approvalPolicy: "task_scoped_write",
+				},
+			]);
+
+			const launchRes = await call(`/api/projects/${project.id}/autopilot`, {
+				method: "POST",
+				body: JSON.stringify({
+					task: "Build profile API and UI",
+				}),
+			});
+			expect(launchRes.status).toBe(202);
+			const launched = (await launchRes.json()) as { planId: string };
+
+			// Wait until tasks are created
+			let snapshot!: {
+				plan: { status: string; cancelledAt: string | null };
+				tasks: Array<{ id: string; status: string }>;
+			};
+			const waitTasksDeadline = Date.now() + 8_000;
+			while (Date.now() < waitTasksDeadline) {
+				const res = await call(`/api/autopilot/${launched.planId}`);
+				expect(res.status).toBe(200);
+				snapshot = (await res.json()) as typeof snapshot;
+				if (snapshot.tasks.length === 2) break;
+				await Bun.sleep(40);
+			}
+			expect(snapshot.tasks).toHaveLength(2);
+
+			// Cancel the run
+			const cancelRes = await call(`/api/autopilot/${launched.planId}/cancel`, {
+				method: "POST",
+			});
+			expect(cancelRes.status).toBe(200);
+
+			// Wait for all active tasks to settle out of running/preparing and scheduler
+			const settleDeadline = Date.now() + 8_000;
+			while (Date.now() < settleDeadline) {
+				const [res, schedRes] = await Promise.all([
+					call(`/api/autopilot/${launched.planId}`),
+					call("/api/scheduler"),
+				]);
+				snapshot = (await res.json()) as typeof snapshot;
+				const sched = (await schedRes.json()) as {
+					running: Array<{ taskId: string }>;
+				};
+				if (
+					snapshot.tasks.every(
+						(t) => !["running", "preparing"].includes(t.status),
+					) &&
+					sched.running.length === 0
+				) {
+					break;
+				}
+				await Bun.sleep(40);
+			}
+			await Bun.sleep(30);
+			expect(snapshot.plan.cancelledAt).not.toBeNull();
+
+			// Retrying the cancelled run must clear cancelledAt and NOT throw "Plan was cancelled"
+			const retryRes = await call(`/api/autopilot/${launched.planId}/retry`, {
+				method: "POST",
+			});
+			if (retryRes.status !== 202) {
+				throw new Error(`Retry failed (${retryRes.status}): ${await retryRes.text()}`);
+			}
+			expect(retryRes.status).toBe(202);
+
+			// Wait for completion after retry
+			const completeDeadline = Date.now() + 3_000;
+			while (Date.now() < completeDeadline) {
+				const res = await call(`/api/autopilot/${launched.planId}`);
+				snapshot = (await res.json()) as typeof snapshot;
+				if (
+					snapshot.tasks.every(
+						(t) => t.status === "ready_to_merge" || t.status === "completed",
+					)
+				) {
+					break;
+				}
+				await Bun.sleep(50);
+			}
+			expect(snapshot.plan.cancelledAt).toBeNull();
+			expect(
+				snapshot.tasks.map((t) => t.status),
+			).toEqual(snapshot.tasks.map(() => expect.stringMatching(/^(ready_to_merge|completed)$/)));
+
+			// Delete the autopilot run permanently
+			const deleteRes = await call(`/api/autopilot/${launched.planId}`, {
+				method: "DELETE",
+			});
+			expect(deleteRes.status).toBe(200);
+
+			const afterDelete = await call(`/api/autopilot/${launched.planId}`);
+			expect(afterDelete.status).toBe(404);
+			const remainingTasks = await repos.tasks.listByProject(project.id);
+			expect(remainingTasks).toHaveLength(0);
+		} finally {
+			await daemon.close();
+			await rm(root, { recursive: true, force: true });
+			await rm(home, { recursive: true, force: true });
+		}
+	});
 });

@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import { page } from "$app/state";
-	import { Button } from "$lib/components/ui/button";
+	import PipelineWorkspace from "$lib/../components/PipelineWorkspace.svelte";
 	import ProjectViewShell from "$lib/../components/ProjectViewShell.svelte";
+	import { Button } from "$lib/components/ui/button";
 	import { daemon, type Project } from "$lib/daemon";
 
 	let project = $state<Project | null>(null);
@@ -47,11 +48,7 @@
 			>
 				{error}
 			</p>{/if}
-		<div class="flex min-h-0 flex-1 items-center justify-center">
-			<p class="text-2xl font-semibold tracking-wide text-muted-foreground">
-				COMING SOON
-			</p>
-		</div>
+		<PipelineWorkspace {project} />
 	</ProjectViewShell>
 {:else}
 	<main

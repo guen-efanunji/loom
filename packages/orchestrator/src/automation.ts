@@ -592,13 +592,10 @@ export class AutomationService {
 				const task = await this.repos.tasks.getById(taskId);
 				if (!task?.planId) return;
 				if (action === "retry") {
-					if ((await this.store.get(task.planId))?.cancelledAt)
-						throw new Error("Plan was cancelled");
+					const plan = await this.store.get(task.planId);
+					if (plan?.cancelledAt) throw new Error("Plan was cancelled");
 					for (const dep of await this.store.dependencies(taskId))
-						if (
-							(await this.repos.tasks.getById(dep.dependsOnTaskId))?.status !==
-							"completed"
-						)
+						if (!(await this.dependencyReady(dep, plan, task.projectId)))
 							throw new Error("Retry dependencies first");
 				}
 				if (action === "remove") {

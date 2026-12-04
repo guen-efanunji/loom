@@ -734,23 +734,55 @@ export function createAutopilotCoordinator(
 				await options.automation().retryPlan(planId, model);
 				return c.json({ retried: "plan", planId }, 202);
 			}
+			if (plan.cancelledAt || plan.status === "failed") {
+				await options.planStore.update(planId, {
+					cancelledAt: null,
+					errorMessage: null,
+					status: "executing",
+				});
+			}
 			const projectTasks = await options.repos.tasks.listByProject(
 				plan.projectId,
 			);
-			const retryable = projectTasks.filter(
-				(task) =>
-					task.planId === planId &&
+			const planTasks = projectTasks.filter((task) => task.planId === planId);
+			const depsByTask = new Map<string, string[]>();
+			for (const task of planTasks) {
+				const deps = await options.planStore.dependencies(task.id);
+				depsByTask.set(
+					task.id,
+					deps.map((dep) => dep.dependsOnTaskId),
+				);
+			}
+			const retryable = topologicalOrder(
+				planTasks.filter((task) =>
 					["failed", "cancelled"].includes(task.status),
+				),
+				depsByTask,
 			);
 			const retriedTaskIds: string[] = [];
 			for (const task of retryable) {
-				await options.orchestrator.retry(task.id);
-				await options.orchestrator.enqueue(task.id);
-				retriedTaskIds.push(task.id);
+				try {
+					await options.orchestrator.retry(task.id);
+					retriedTaskIds.push(task.id);
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					if (message.includes("Retry dependencies first")) {
+						await options.repos.tasks.update(task.id, {
+							status: "blocked",
+							errorMessage: null,
+							startedAt: null,
+							completedAt: null,
+						});
+						continue;
+					}
+					throw err;
+				}
 			}
-			for (const task of projectTasks) {
-				if (task.planId !== planId) continue;
-				if (task.status === "blocked") {
+			const afterRetry = await options.repos.tasks.listByProject(
+				plan.projectId,
+			);
+			for (const task of afterRetry) {
+				if (task.planId === planId && task.status === "blocked") {
 					await options.orchestrator
 						.refreshEligibility(task.id)
 						.catch(() => false);
@@ -766,6 +798,66 @@ export function createAutopilotCoordinator(
 				}
 			}
 			return c.json({ retried: "tasks", taskIds: retriedTaskIds }, 202);
+		} catch (error) {
+			return options.errorResponse(c, error);
+		}
+	});
+
+	app.post("/autopilot/:planId/tasks/:taskId/retry", async (c) => {
+		try {
+			const planId = c.req.param("planId");
+			const taskId = c.req.param("taskId");
+			const plan = await options.planStore.get(planId);
+			if (!plan) return c.json({ error: { message: "Plan not found" } }, 404);
+			const task = await options.repos.tasks.getById(taskId);
+			if (!task || task.planId !== planId) {
+				return c.json({ error: { message: "Task not found in plan" } }, 404);
+			}
+			if (plan.cancelledAt || plan.status === "failed") {
+				await options.planStore.update(planId, {
+					cancelledAt: null,
+					errorMessage: null,
+					status: "executing",
+				});
+			}
+			await options.orchestrator.retry(taskId);
+			return c.json({ retried: true, taskId }, 202);
+		} catch (error) {
+			return options.errorResponse(c, error);
+		}
+	});
+
+	app.delete("/autopilot/:planId", async (c) => {
+		try {
+			const planId = c.req.param("planId");
+			const plan = await options.planStore.get(planId);
+			if (!plan) return c.json({ error: { message: "Plan not found" } }, 404);
+			const planTasks = (
+				await options.repos.tasks.listByProject(plan.projectId)
+			).filter((task) => task.planId === planId);
+			const activeTask = planTasks.find((task) =>
+				["running", "preparing"].includes(task.status),
+			);
+			if (activeTask) {
+				return c.json(
+					{
+						error: {
+							message:
+								"Run masih berjalan; klik Cancel Run terlebih dahulu sebelum menghapus.",
+						},
+					},
+					409,
+				);
+			}
+			if (!plan.convertedAt && plan.status === "draft" && !plan.cancelledAt) {
+				await options.automation().cancel(planId).catch(() => {});
+			}
+			planPreferences.delete(planId);
+			for (const task of planTasks) {
+				await options.orchestrator.removeTask(task.id, { force: true });
+			}
+			await options.planStore.delete(planId);
+			return c.json({ deleted: true, planId });
 		} catch (error) {
 			return options.errorResponse(c, error);
 		}

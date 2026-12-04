@@ -32,6 +32,7 @@
 	import TaskRunChat from "$lib/../components/chat/TaskRunChat.svelte";
 	import { type Catalog, chat } from "$lib/chat";
 	import { Badge } from "$lib/components/ui/badge";
+	import * as AlertDialog from "$lib/components/ui/alert-dialog";
 	import { Button } from "$lib/components/ui/button";
 	import * as Command from "$lib/components/ui/command";
 	import * as Popover from "$lib/components/ui/popover";
@@ -112,6 +113,7 @@
 	let targetBranch = $state("");
 	let launching = $state(false);
 	let actionBusy = $state(false);
+	let deleteTarget = $state<{ id: string; title: string } | null>(null);
 
 	let revisionFeedback = $state("");
 	let revising = $state(false);
@@ -242,6 +244,14 @@
 							task.status,
 						),
 					)
+			: false,
+	);
+
+	const canDeleteSelected = $derived(
+		selectedRun
+			? !selectedRun.tasks.some((task) =>
+					["preparing", "running"].includes(task.status),
+				)
 			: false,
 	);
 
@@ -872,12 +882,34 @@
 		}
 	}
 
-	async function retrySingleTask(task: AutopilotTask) {
-		if (actionBusy) return;
+	async function confirmDeleteRun() {
+		if (!deleteTarget || actionBusy) return;
+		const target = deleteTarget;
 		actionBusy = true;
 		try {
-			await daemon.retryTask(task.id);
-			await daemon.startTask(task.id);
+			await daemon.deleteAutopilotRun(target.id);
+			setRunHidden(target.id, false);
+			if (selectedPlanId === target.id) {
+				selectedPlanId =
+					visibleRuns.find((run) => run.plan.id !== target.id)?.plan.id ?? "";
+			}
+			deleteTarget = null;
+			toast.success(`Run "${target.title}" dihapus permanen`);
+			await refreshAutopilot();
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : "Gagal menghapus run",
+			);
+		} finally {
+			actionBusy = false;
+		}
+	}
+
+	async function retrySingleTask(task: AutopilotTask) {
+		if (!selectedRun || actionBusy) return;
+		actionBusy = true;
+		try {
+			await daemon.retryAutopilotTask(selectedRun.plan.id, task.id);
 			toast.success(`"${task.title}" dijalankan ulang`);
 			await refreshAutopilot();
 		} catch (reason) {
@@ -1587,8 +1619,8 @@
 										<button
 											type="button"
 											class="absolute right-1 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-											title={`Arsipkan ${run.plan.title}`}
-											aria-label={`Arsipkan ${run.plan.title}`}
+											title={`Sembunyikan "${run.plan.title}" ke Arsip`}
+											aria-label={`Sembunyikan "${run.plan.title}" ke Arsip`}
 											onclick={() => setRunHidden(run.plan.id, true)}
 											><X size={14} /></button
 										>
@@ -1603,12 +1635,31 @@
 										>
 											<span class="min-w-0 truncate" title={run.plan.title}
 												>{run.plan.title}</span
-											><Button
-												size="sm"
-												variant="ghost"
-												onclick={() => setRunHidden(run.plan.id, false)}
-												>Pulihkan</Button
 											>
+											<div class="flex shrink-0 items-center gap-1">
+												<Button
+													size="sm"
+													variant="ghost"
+													onclick={() => setRunHidden(run.plan.id, false)}
+													>Pulihkan</Button
+												>
+												<Button
+													size="sm"
+													variant="ghost"
+													class="text-destructive hover:text-destructive"
+													disabled={run.tasks.some((t) =>
+														["preparing", "running"].includes(t.status),
+													)}
+													onclick={() =>
+														(deleteTarget = {
+															id: run.plan.id,
+															title: run.plan.title,
+														})}
+												>
+													<Trash2 data-icon="inline-start" />
+													Hapus
+												</Button>
+											</div>
 										</div>{/each}
 								</div>{/if}
 						</Tabs.Root>
@@ -1705,6 +1756,22 @@
 										>
 											<Square data-icon="inline-start" />
 											Cancel Run
+										</Button>
+									{/if}
+									{#if canDeleteSelected}
+										<Button
+											size="sm"
+											variant="outline"
+											class="text-destructive hover:text-destructive"
+											onclick={() =>
+												(deleteTarget = {
+													id: selectedRun.plan.id,
+													title: selectedRun.plan.title,
+												})}
+											disabled={actionBusy}
+										>
+											<Trash2 data-icon="inline-start" />
+											Hapus Run
 										</Button>
 									{/if}
 									{#if hasAnyFinishedTask}
@@ -2227,3 +2294,31 @@
 		<Button href="/">Back to workspace</Button>
 	</main>
 {/if}
+
+<AlertDialog.Root
+	open={Boolean(deleteTarget)}
+	onOpenChange={(open) => {
+		if (!open && !actionBusy) deleteTarget = null;
+	}}
+>
+	<AlertDialog.Content>
+		<AlertDialog.Header>
+			<AlertDialog.Title>Hapus Autopilot Run?</AlertDialog.Title>
+			<AlertDialog.Description>
+				Run <strong>{deleteTarget?.title}</strong> beserta task dan worktree yang
+				belum di-merge akan dihapus permanen. Perubahan yang sudah di-merge ke
+				branch tetap aman.
+			</AlertDialog.Description>
+		</AlertDialog.Header>
+		<AlertDialog.Footer>
+			<AlertDialog.Cancel disabled={actionBusy}>Batal</AlertDialog.Cancel>
+			<AlertDialog.Action
+				variant="destructive"
+				disabled={actionBusy}
+				onclick={() => void confirmDeleteRun()}
+			>
+				{actionBusy ? "Menghapus…" : "Hapus Permanen"}
+			</AlertDialog.Action>
+		</AlertDialog.Footer>
+	</AlertDialog.Content>
+</AlertDialog.Root>

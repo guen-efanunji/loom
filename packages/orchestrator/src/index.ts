@@ -977,8 +977,11 @@ export class TaskOrchestrator {
 		return task;
 	}
 
-	async removeTask(taskId: string): Promise<void> {
-		await this.lifecycle?.guard(taskId, "remove");
+	async removeTask(
+		taskId: string,
+		options?: { force?: boolean },
+	): Promise<void> {
+		if (!options?.force) await this.lifecycle?.guard(taskId, "remove");
 		const record = await this.requireTask(taskId);
 		if (
 			["queued", "preparing", "running"].includes(record.status) &&
