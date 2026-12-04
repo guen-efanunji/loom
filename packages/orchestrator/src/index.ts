@@ -522,6 +522,7 @@ export type DaemonEventInput = {
 
 export class TaskOrchestrator {
 	private readonly active = new Set<string>();
+	private readonly activeRunSettled = new Map<string, Promise<void>>();
 	private readonly automaticReviewsInFlight = new Set<string>();
 	private lifecycle?: TaskLifecycleHooks;
 	setLifecycle(hooks: TaskLifecycleHooks) {
@@ -898,12 +899,8 @@ export class TaskOrchestrator {
 
 	async retry(taskId: string): Promise<{ id: string }> {
 		const initial = await this.requireTask(taskId);
-		if (
-			this.active.has(taskId) &&
-			["failed", "cancelled"].includes(initial.status)
-		) {
-			await this.scheduler.wait(taskId).catch(() => {});
-		}
+		if (["failed", "cancelled"].includes(initial.status))
+			await this.activeRunSettled.get(taskId);
 		if (this.active.has(taskId))
 			throw new Error(
 				"Task is still stopping; retry when the current run ends",
@@ -1151,6 +1148,11 @@ export class TaskOrchestrator {
 			throw new Error(`Task cannot start from ${record.status}`);
 		if (this.lifecycle && !(await this.lifecycle.canRun(taskId)))
 			throw new Error("Task cannot start while dependencies are pending");
+		let settleRun!: () => void;
+		const settled = new Promise<void>((resolve) => {
+			settleRun = resolve;
+		});
+		this.activeRunSettled.set(taskId, settled);
 		this.active.add(taskId);
 		let agentRunId: string | undefined;
 		let completedNormally = false;
@@ -1546,7 +1548,12 @@ export class TaskOrchestrator {
 			if (outputPollTimer) clearInterval(outputPollTimer);
 			permissionCleanup?.();
 			this.active.delete(taskId);
-			await this.lifecycle?.settled(taskId);
+			try {
+				await this.lifecycle?.settled(taskId);
+			} finally {
+				this.activeRunSettled.delete(taskId);
+				settleRun();
+			}
 		}
 		// Allow the scheduler to release this run's slot before an automatic
 		// review queues repair runs. This also works with concurrency set to one.
