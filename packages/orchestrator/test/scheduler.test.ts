@@ -81,6 +81,36 @@ test("retains capacity until a cancelled process actually exits", async () => {
 	await scheduler.wait("task-2");
 });
 
+test("waits for a cancelled run to release its lease before retrying", async () => {
+	let finishRun!: () => void;
+	let finishRelease!: () => void;
+	const scheduler = createScheduler({
+		getProjectId: async () => "project",
+		run: async () =>
+			new Promise<void>((resolve) => {
+				finishRun = resolve;
+			}),
+		release: async () =>
+			new Promise<void>((resolve) => {
+				finishRelease = resolve;
+			}),
+	});
+	await scheduler.enqueue("task");
+	await scheduler.cancel("task");
+	const waiting = scheduler.wait("task");
+	let settled = false;
+	void waiting.then(() => {
+		settled = true;
+	});
+	await Bun.sleep(0);
+	expect(settled).toBe(false);
+	finishRun();
+	await Bun.sleep(0);
+	expect(settled).toBe(false);
+	finishRelease();
+	expect(await waiting).toBe("cancelled");
+});
+
 test("survives a concurrency stress queue without duplicate starts", async () => {
 	let running = 0;
 	let peak = 0;

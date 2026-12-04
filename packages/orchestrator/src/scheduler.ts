@@ -253,7 +253,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
 		async wait(taskId) {
 			const task = tasks.get(taskId);
 			if (!task) throw new Error(`Task not found: ${taskId}`);
-			if (["completed", "failed", "cancelled"].includes(task.state))
+			if (
+				["completed", "failed", "cancelled"].includes(task.state) &&
+				!dispatching.has(taskId)
+			)
 				return task.state;
 			return new Promise((resolve) => {
 				const current = waiters.get(taskId) ?? [];

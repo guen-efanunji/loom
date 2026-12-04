@@ -143,12 +143,10 @@ async function ignoredPaths(root: string, paths: string[]) {
 	if (!paths.length) return new Set<string>();
 	const child = Bun.spawn(["git", "check-ignore", "-z", "--stdin"], {
 		cwd: root,
-		stdin: "pipe",
+		stdin: new Blob([`${paths.join("\0")}\0`]),
 		stdout: "pipe",
 		stderr: "ignore",
 	});
-	child.stdin.write(`${paths.join("\0")}\0`);
-	child.stdin.end();
 	const output = await new Response(child.stdout).text();
 	const exitCode = await child.exited;
 	if (exitCode !== 0 && exitCode !== 1)

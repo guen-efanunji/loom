@@ -302,7 +302,7 @@ describe("chat gateway", () => {
 		});
 		try {
 			const response = await app.request("/files?projectId=project&query=src");
-			expect(response.status).toBe(200);
+			expect(response.status, await response.clone().text()).toBe(200);
 			expect(await response.json()).toEqual(["src/", "src/app.ts"]);
 			expect(calls).toEqual([]);
 		} finally {
