@@ -62,6 +62,8 @@ import {
 	combineHooks,
 	DesignService,
 	deriveDesignTitle,
+	figcraftArtifactDir,
+	getFigCraftStatus,
 	TaskOrchestrator,
 } from "@loom/orchestrator";
 import {
@@ -4005,6 +4007,109 @@ export async function createApp(options: DaemonAppOptions = {}) {
 		try {
 			await designs.clear(c.req.param("projectId"));
 			return c.body(null, 204);
+		} catch (error) {
+			return errorResponse(c, error);
+		}
+	});
+	app.get("/api/figcraft/status", async (c) => {
+		try {
+			return c.json(await getFigCraftStatus());
+		} catch (error) {
+			return errorResponse(c, error);
+		}
+	});
+	app.get("/api/designs/:id/figcraft", async (c) => {
+		try {
+			const id = c.req.param("id");
+			const details = await designs.inspectFigCraft(id);
+			return c.json({
+				...details,
+				svgUrl: details.hasArtifact
+					? `/api/designs/${encodeURIComponent(id)}/figcraft/svg`
+					: null,
+				pngUrl: details.hasArtifact
+					? `/api/designs/${encodeURIComponent(id)}/figcraft/png`
+					: null,
+				fileUrl: details.hasArtifact
+					? `/api/designs/${encodeURIComponent(id)}/figcraft/file`
+					: null,
+			});
+		} catch (error) {
+			return errorResponse(c, error);
+		}
+	});
+	app.post("/api/designs/:id/figcraft/fix", async (c) => {
+		try {
+			const id = c.req.param("id");
+			const result = await designs.fixWithFigCraft(id);
+			return c.json({
+				node: recordToDesignNode(result.node),
+				audit: result.audit,
+				layers: result.layers,
+			});
+		} catch (error) {
+			return errorResponse(c, error);
+		}
+	});
+	app.get("/api/designs/:id/figcraft/svg", async (c) => {
+		try {
+			const node = await designs.detail(c.req.param("id"));
+			const svgPath = join(
+				figcraftArtifactDir(node.projectId, node.id),
+				"preview.svg",
+			);
+			const svg = await readFile(svgPath, "utf8");
+			return new Response(svg, {
+				status: 200,
+				headers: {
+					"Content-Type": "image/svg+xml; charset=utf-8",
+					"Cache-Control": "no-store",
+				},
+			});
+		} catch (error) {
+			return errorResponse(c, error);
+		}
+	});
+	app.get("/api/designs/:id/figcraft/png", async (c) => {
+		try {
+			const node = await designs.detail(c.req.param("id"));
+			const pngPath = join(
+				figcraftArtifactDir(node.projectId, node.id),
+				"preview.png",
+			);
+			const png = await readFile(pngPath);
+			return new Response(png, {
+				status: 200,
+				headers: {
+					"Content-Type": "image/png",
+					"Cache-Control": "no-store",
+				},
+			});
+		} catch (error) {
+			return errorResponse(c, error);
+		}
+	});
+	app.get("/api/designs/:id/figcraft/file", async (c) => {
+		try {
+			const node = await designs.detail(c.req.param("id"));
+			const filePath = join(
+				figcraftArtifactDir(node.projectId, node.id),
+				"design.figcraft",
+			);
+			const bytes = await readFile(filePath);
+			const safeName =
+				node.title
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/g, "-")
+					.replace(/^-+|-+$/g, "") || "design";
+			return new Response(bytes, {
+				status: 200,
+				headers: {
+					"Content-Type": "application/octet-stream",
+					"Content-Disposition": `attachment; filename="${safeName}.figcraft"`,
+					"Cache-Control": "no-store",
+				},
+			});
 		} catch (error) {
 			return errorResponse(c, error);
 		}

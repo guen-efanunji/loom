@@ -556,6 +556,52 @@ export type SchedulerState = {
 	running: SchedulerTask[];
 	queued: SchedulerTask[];
 };
+export type FigCraftStatus = {
+	available: boolean;
+	binaryPath: string | null;
+	version: string | null;
+};
+
+export type FigCraftAuditFinding = {
+	rule: string;
+	severity: string;
+	node?: number | string;
+	path?: string;
+	message: string;
+	fixable?: boolean;
+};
+
+export type FigCraftAuditReport = {
+	score: number;
+	preset: string;
+	grid: number;
+	nodes: number;
+	counts: { high: number; medium: number; low: number };
+	findings: FigCraftAuditFinding[];
+	fixedCount?: number;
+};
+
+export type FigCraftLayerSummary = {
+	id: string;
+	name: string;
+	type: string;
+	width: number;
+	height: number;
+	children: FigCraftLayerSummary[];
+};
+
+export type DesignFigCraftDetails = {
+	available: boolean;
+	version: string | null;
+	hasArtifact: boolean;
+	audit: FigCraftAuditReport | null;
+	layers: FigCraftLayerSummary[];
+	commands: Array<Record<string, unknown>>;
+	svgUrl: string | null;
+	pngUrl: string | null;
+	fileUrl: string | null;
+};
+
 export type IntegrationBatch = {
 	id: string;
 	projectId: string;
@@ -1596,6 +1642,7 @@ export const daemon = {
 		viewport?: DesignViewport;
 		frame?: DesignFrame;
 		model?: AgentModelRef;
+		engine?: "auto" | "figcraft" | "html";
 		files?: string[];
 		attachments?: DesignAttachment[];
 	}) =>
@@ -1611,6 +1658,7 @@ export const daemon = {
 			message: string;
 			nodeId?: string;
 			model?: AgentModelRef;
+			engine?: "auto" | "figcraft" | "html";
 			files?: string[];
 			attachments?: DesignAttachment[];
 		},
@@ -1644,6 +1692,7 @@ export const daemon = {
 		input: {
 			message: string;
 			model?: AgentModelRef;
+			engine?: "auto" | "figcraft" | "html";
 			files?: string[];
 			attachments?: DesignAttachment[];
 		},
@@ -1666,6 +1715,37 @@ export const daemon = {
 		request<void>(`/api/designs/${id}`, { method: "DELETE" }),
 	clearDesigns: (projectId: string) =>
 		request<void>(`/api/projects/${projectId}/designs`, { method: "DELETE" }),
+	getFigCraftStatus: () => request<FigCraftStatus>("/api/figcraft/status"),
+	getDesignFigCraft: (id: string) =>
+		request<DesignFigCraftDetails>(
+			`/api/designs/${encodeURIComponent(id)}/figcraft`,
+		),
+	fixDesignWithFigCraft: (id: string) =>
+		request<{
+			node: DesignNode;
+			audit: FigCraftAuditReport;
+			layers: FigCraftLayerSummary[];
+		}>(`/api/designs/${encodeURIComponent(id)}/figcraft/fix`, {
+			method: "POST",
+		}),
+	fetchDesignFigCraftBlob: async (
+		id: string,
+		kind: "svg" | "png" | "file",
+	): Promise<Blob> => {
+		await provisionDaemonToken();
+		const res = await fetch(
+			`${serverUrl()}/api/designs/${encodeURIComponent(id)}/figcraft/${kind}`,
+			{
+				headers: { Authorization: `Bearer ${getDaemonToken()}` },
+				credentials: "include",
+			},
+		);
+		if (!res.ok) {
+			const text = await res.text().catch(() => "");
+			throw new Error(text || `Failed to load FigCraft ${kind} (${res.status})`);
+		}
+		return res.blob();
+	},
 };
 
 export type {

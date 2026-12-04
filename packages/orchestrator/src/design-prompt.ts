@@ -126,6 +126,28 @@ function frameGuidance(frame: DesignFrame): string {
 	].join("\n");
 }
 
+export const FIGCRAFT_SPEC_CONTRACT = [
+	"## FigCraft Precision Output Format (Preferred)",
+	"When generating or refining UI screens for FigCraft, output one marker per screen followed by a JSON array of FigCraft commands (do NOT wrap HTML when using FigCraft):",
+	"<!-- figcraft: SHORT_TITLE | WIDTHxHEIGHT -->",
+	"```json",
+	"[",
+	'  {"command":"node.create","params":{"type":"frame","name":"Screen Root","x":0,"y":0,"width":1440,"height":900,"props":{"layout":"vertical","padding":[32,32,32,32],"gap":24,"fills":[{"type":"solid","color":"#F8FAFC"}]},"children":[',
+	'    {"type":"frame","name":"Header","props":{"sizingH":"fill","sizingV":"hug","layout":"horizontal","mainAlign":"spaceBetween","crossAlign":"center","padding":[16,24,16,24],"cornerRadius":12,"fills":[{"type":"solid","color":"#FFFFFF"}],"strokes":[{"type":"solid","color":"#E2E8F0"}],"strokeWeight":1},"children":[',
+	'      {"type":"text","text":"Page Title","props":{"fontSize":20,"fontWeight":600,"fills":[{"type":"solid","color":"#0F172A"}]}},',
+	'      {"type":"frame","name":"Primary CTA","props":{"layout":"horizontal","padding":[10,18,10,18],"cornerRadius":8,"fills":[{"type":"solid","color":"#2563EB"}]},"children":[{"type":"text","text":"Action","props":{"fontSize":14,"fontWeight":600,"fills":[{"type":"solid","color":"#FFFFFF"}]}}]}',
+	"    ]}",
+	"  ]}}",
+	"]",
+	"```",
+	"FigCraft rules:",
+	"- Always use 4px-grid spacing & padding (8, 12, 16, 20, 24, 32, 40, 48) and consistent cornerRadius (6, 8, 12, 16, 999).",
+	'- Use Auto Layout (`layout: "vertical" | "horizontal" | "grid"`, `sizingH: "fill" | "hug" | "fixed"`, `sizingV: "hug" | "fill" | "fixed"`, `gap`, `padding`, `mainAlign`, `crossAlign`).',
+	"- Use hex `#RRGGBB` or `#RRGGBBAA` colors with strong WCAG AA contrast (>= 4.5:1 for body text).",
+	"- Use realistic, domain-specific copy in the user's language (no Lorem Ipsum).",
+	"- Note: FigCraft automatically runs `design.fix` and `design.audit` on your output.",
+].join("\n");
+
 export function buildDesignPrompt(input: {
 	brief: string;
 	frame: DesignFrame;
@@ -133,6 +155,7 @@ export function buildDesignPrompt(input: {
 	projectName?: string;
 	projectPath?: string;
 	frameHints?: string[];
+	useFigCraft?: boolean;
 }): string {
 	const lines = [
 		input.brief.trim(),
@@ -153,10 +176,18 @@ export function buildDesignPrompt(input: {
 				]
 			: []),
 		"",
-		"Return one complete, self-contained HTML document for that canvas. Put all CSS in one <style> block, use no external resources, and do not create or edit any files.",
-		"Use the project references and attached materials Loom supplied with this prompt. Image attachments arrive as visual inputs; inspect their layout, colors, typography, and flow. Do not ask the user to paste files that are already attached or referenced.",
-		"Do not call tools, run shell commands, read or write files, or create or edit project files. When the brief or references mention a URL, its page snapshot is included below under Referenced URLs - design from that snapshot and the description, never by fetching it yourself. Produce the visual design directly from the supplied context and return the HTML document.",
-		DESIGN_CRAFT_PROMPT,
+		...(input.useFigCraft
+			? [
+					"Generate the UI using the FigCraft Precision Output Format below (one `<!-- figcraft: SHORT_TITLE | WIDTHxHEIGHT -->` block per screen with a JSON array of `node.create` auto-layout commands). Loom compiles, auto-fixes, audits, and renders it directly inside Loom Canvas.",
+					"Use the project references and attached materials Loom supplied with this prompt. Do not call tools, run shell commands, read or write files, or create or edit project files.",
+					FIGCRAFT_SPEC_CONTRACT,
+				]
+			: [
+					"Return one complete, self-contained HTML document for that canvas. Put all CSS in one <style> block, use no external resources, and do not create or edit any files.",
+					"Use the project references and attached materials Loom supplied with this prompt. Image attachments arrive as visual inputs; inspect their layout, colors, typography, and flow. Do not ask the user to paste files that are already attached or referenced.",
+					"Do not call tools, run shell commands, read or write files, or create or edit project files. When the brief or references mention a URL, its page snapshot is included below under Referenced URLs - design from that snapshot and the description, never by fetching it yourself. Produce the visual design directly from the supplied context and return the HTML document.",
+					DESIGN_CRAFT_PROMPT,
+				]),
 	];
 	if (input.context?.theme)
 		lines.push(
@@ -173,10 +204,12 @@ export function buildRefinePrompt(input: {
 	frame: DesignFrame;
 	resizeRequested?: boolean;
 	previousHtml: string;
+	previousFigCraftJson?: string;
 	projectName?: string;
 	projectPath?: string;
 }): string {
 	const canvas = canvasOf(input.frame);
+	const useFigCraft = Boolean(input.previousFigCraftJson);
 	return [
 		DESIGN_REFINE_PROMPT,
 		"",
@@ -192,11 +225,21 @@ export function buildRefinePrompt(input: {
 			? `The canvas becomes ${canvas}. Rebuild the layout for exactly that size while keeping the current design language, and state the new size in the screen marker.`
 			: `Canvas stays ${canvas}. Keep the document faithful to that size and apply only what the change request asks.`,
 		"",
-		"Current design:",
-		input.previousHtml.trim(),
-		"",
-		"Do not call tools, run shell commands, read or write files, or inspect the project. When the request mentions a URL, its page snapshot is included below under Referenced URLs - revise from that snapshot and the description, never by fetching it yourself. Revise the supplied HTML directly and return the complete document.",
-		DESIGN_CRAFT_PROMPT,
+		...(useFigCraft
+			? [
+					"Current FigCraft command spec:",
+					input.previousFigCraftJson!.trim(),
+					"",
+					"Revise the FigCraft JSON command spec directly (keeping unaffected layers intact) and return one complete `<!-- figcraft: SHORT_TITLE | WIDTHxHEIGHT -->` block with the updated JSON command array.",
+					FIGCRAFT_SPEC_CONTRACT,
+				]
+			: [
+					"Current design:",
+					input.previousHtml.trim(),
+					"",
+					"Do not call tools, run shell commands, read or write files, or inspect the project. When the request mentions a URL, its page snapshot is included below under Referenced URLs - revise from that snapshot and the description, never by fetching it yourself. Revise the supplied HTML directly and return the complete document.",
+					DESIGN_CRAFT_PROMPT,
+				]),
 	].join("\n");
 }
 
@@ -245,12 +288,12 @@ export function buildDesignAssistantPrompt(input: {
 		`IMPORTANT: the project you are working on is${name ? ` named "${name}"` : " the user's own project"} - it is NOT "Loom". Loom is only the tool hosting this chat. Always refer to the project by its real name and folder. You run inside an isolated scratch directory, so your shell cannot list the project directly - rely on the Project files listing below and any file the user @mentions.`,
 		"",
 		"Read the user's latest message and pick exactly ONE response mode:",
-		"1. CHAT - a greeting, question or anything that is not a request to create or change a screen: reply in short plain text (max ~3 sentences). Never output HTML for these.",
+		"1. CHAT - a greeting, UI/UX consultation (when the user asks for UI suggestions, is unsure what screens to build, or discusses the project), or any question that does not ask to generate/draw right now: act as a senior UI/UX consultant! Ground your advice in the Project files below, propose 2-4 concrete screens tailored to the project's domain with clear layout/flow bullets, and offer a suggested next prompt (or 1 short question) so the user can easily say 'Buatkan contohnya'. Never output raw HTML or FigCraft JSON in CHAT mode.",
 		"2. CLARIFY - they clearly want a UI but the request is too vague to start (missing which screen, the theme, or the style). Do NOT generate. Reply with one short friendly line, then a fenced block exactly like the example below asking at most 3 questions. Only use this when genuinely blocked.",
 		"```loom-questions",
 		'{ "id": "q1", "questions": [ { "header": "Screen", "question": "Which screen should I design?", "multiple": false, "options": [ { "label": "Landing page", "description": "Marketing homepage" }, { "label": "Dashboard", "description": "App home with stats" } ] } ] }',
 		"```",
-		"3. DESIGN - a clear request to build or change a screen: you may open with a short plain-text design note, then output one or more complete, self-contained HTML documents following the Craft requirements below.",
+		"3. DESIGN - a clear request to build, generate examples, or change a screen: you may open with a short plain-text design note, then output one or more screens following the active design contract.",
 		"",
 		"Theme fidelity: when Project theme tokens are provided, style designs with those exact tokens - never invent a new palette, font or radius.",
 		"Loom may include the contents of files selected with @mentions and image attachments alongside the user's message. Read those supplied references before answering or designing. Do not claim you cannot inspect a file or image that Loom attached; if no attachment or file content was supplied, say which reference is missing.",
@@ -328,24 +371,29 @@ export function parseDesignQuestions(reply: string): DesignQuestion | null {
 	}
 }
 
-/** True when a reply carries a real design document (marker or full doc). */
+/** True when a reply carries a real design document (marker, figcraft, or full doc). */
 export function hasDesignDoc(reply: string): boolean {
 	return (
-		SCREEN_MARKER.test(reply) || /<!doctype html[\s\S]*<\/html>/i.test(reply)
+		/<!--\s*(?:design|figcraft)\s*:[^\n]*?-->/i.test(reply) ||
+		/<!doctype html[\s\S]*<\/html>/i.test(reply)
 	);
 }
 
 /**
- * The plain-text chat line for a conversational reply: drop any question block
- * and stray HTML documents so raw code never reaches the chat panel.
+ * The plain-text chat line for a conversational reply: drop any question block,
+ * FigCraft spec blocks, and stray HTML documents so raw code never reaches the chat panel.
  */
 export function chatReplyText(reply: string): string {
-	return reply
+	let cleaned = reply
 		.replace(/```loom-questions[\s\S]*?```/gi, " ")
-		.replace(/<!--\s*design\s*:[^\n]*?-->/gi, " ")
+		.replace(/<!--\s*(?:design|figcraft)\s*:[^\n]*?-->/gi, " ")
+		.replace(/```figcraft[\s\S]*?```/gi, " ")
 		.replace(/<!doctype html[\s\S]*?<\/html>/gi, " ")
-		.replace(/<html[\s\S]*?<\/html>/gi, " ")
-		.trim();
+		.replace(/<html[\s\S]*?<\/html>/gi, " ");
+	if (hasDesignDoc(reply)) {
+		cleaned = cleaned.replace(/```(?:json|jsonl)?\s*\n[\s\S]*?```/gi, " ");
+	}
+	return cleaned.trim();
 }
 
 const FRAGMENT_PATTERN =
@@ -430,7 +478,8 @@ export function designChatSummary(
 	screens: DesignScreen[],
 ): string {
 	const commentary = reply
-		.replace(/<!--\s*design\s*:[^\n]*?-->/gi, " ")
+		.replace(/<!--\s*(?:design|figcraft)\s*:[^\n]*?-->/gi, " ")
+		.replace(/```(?:json|jsonl|figcraft)?\s*\n[\s\S]*?```/gi, " ")
 		.replace(/<!doctype html[\s\S]*?<\/html>/gi, " ")
 		.replace(/<html[\s\S]*?<\/html>/gi, " ")
 		.trim();

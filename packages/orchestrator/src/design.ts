@@ -17,6 +17,7 @@ import {
 	type DesignActivity,
 	type DesignAttachment,
 	type DesignChatResult,
+	type DesignEngine,
 	type DesignFrame,
 	type DesignPatch,
 	type DesignPermissionRequest,
@@ -101,6 +102,15 @@ import {
 	wantsAllNodes,
 } from "./design-prompt";
 import { referencedUrlBlock, snapshotsFor } from "./design-refs";
+import {
+	auditAndFixFigCraftNode,
+	compileFigCraftScreen,
+	extractFigCraftScreens,
+	FigCraftError,
+	getFigCraftStatus,
+	hasFigCraftSpec,
+	inspectFigCraftNode,
+} from "./figcraft";
 
 type Repos = ReturnType<typeof repositories>;
 
@@ -475,7 +485,11 @@ export class DesignService {
 	/** Keep transient user references available when a failed node is retried. */
 	private readonly generationContext = new Map<
 		string,
-		{ files: string[]; attachments: DesignAttachment[] }
+		{
+			files: string[];
+			attachments: DesignAttachment[];
+			engine?: DesignEngine;
+		}
 	>();
 	/** Separate conversation sessions per project and selected provider. */
 	private readonly chatSessions = new Map<
@@ -654,6 +668,7 @@ export class DesignService {
 			viewport?: DesignViewport;
 			frame?: DesignFrame;
 			model?: RuntimeModel;
+			engine?: DesignEngine;
 			files?: string[];
 			attachments?: DesignAttachment[];
 		},
@@ -673,6 +688,7 @@ export class DesignService {
 		this.generationContext.set(id, {
 			files: input.files ?? [],
 			attachments: input.attachments ?? [],
+			engine: input.engine,
 		});
 		await this.store.createNode({
 			id,
@@ -706,6 +722,7 @@ export class DesignService {
 				undefined,
 				input.files,
 				input.attachments,
+				input.engine,
 			),
 		);
 		return { nodeId: id, status: "queued" };
@@ -736,9 +753,11 @@ export class DesignService {
 		message?: string,
 		files?: string[],
 		attachments?: DesignAttachment[],
+		engine?: DesignEngine,
 	): Promise<{
 		prompt: string;
 		images: Array<{ mime: string; data: string; filename: string }>;
+		useFigCraft: boolean;
 	}> {
 		const storedFrame = frameOfRecord(node);
 		// Mentioned paths steer the token scrape, so a @mentioned theme folder wins.
@@ -821,6 +840,19 @@ export class DesignService {
 			phase: "reading",
 			files: [...read].slice(0, 80),
 		});
+		const figcraftStatus =
+			engine === "html" ? { available: false } : await getFigCraftStatus();
+		const useFigCraft = Boolean(
+			figcraftStatus.available && engine !== "html",
+		);
+		const existingFigCraft =
+			mode === "refine" && useFigCraft
+				? await inspectFigCraftNode(project.id, node.id).catch(() => null)
+				: null;
+		const previousFigCraftJson =
+			existingFigCraft?.hasArtifact && existingFigCraft.commands.length
+				? JSON.stringify(existingFigCraft.commands, null, 2)
+				: undefined;
 		if (mode === "refine" && message && node.html)
 			return {
 				prompt:
@@ -831,6 +863,7 @@ export class DesignService {
 						resizeRequested:
 							frame !== storedFrame || mentionsCanvasSize(message),
 						previousHtml: node.html,
+						previousFigCraftJson,
 						projectName: project.name,
 						projectPath: project.path,
 					}) +
@@ -839,6 +872,7 @@ export class DesignService {
 					attachmentReferences +
 					referencedUrls,
 				images: references.images,
+				useFigCraft: Boolean(previousFigCraftJson),
 			};
 		return {
 			prompt:
@@ -849,11 +883,13 @@ export class DesignService {
 					projectName: project.name,
 					projectPath: project.path,
 					frameHints,
+					useFigCraft,
 				}) +
 				references.block +
 				attachmentReferences +
 				referencedUrls,
 			images: references.images,
+			useFigCraft,
 		};
 	}
 
@@ -886,6 +922,7 @@ export class DesignService {
 		message?: string,
 		files?: string[],
 		attachments?: DesignAttachment[],
+		engine?: DesignEngine,
 	) {
 		const node = await this.requireNode(nodeId);
 		this.setActivity(nodeId, { phase: "reading", files: [] });
@@ -900,6 +937,7 @@ export class DesignService {
 			message,
 			files,
 			attachments,
+			engine,
 		);
 		const prompt = built.prompt;
 		this.setActivity(nodeId, {
@@ -956,23 +994,52 @@ export class DesignService {
 				// whole run - retry once with a stern redirect instead of failing.
 				if (!deniedToolError(error)) throw error;
 				reply = await run(
-					`${prompt}\n\nYour previous attempt tried to use a tool before answering (for example fetching a URL mentioned in the brief). Tool use is unavailable in this environment and will be denied again. Do not fetch, curl, open, or inspect anything: rely only on the brief, the supplied Project context, references, and attached files above, and produce the HTML document directly.`,
+					`${prompt}\n\nYour previous attempt tried to use a tool before answering (for example fetching a URL mentioned in the brief). Tool use is unavailable in this environment and will be denied again. Do not fetch, curl, open, or inspect anything: rely only on the brief, the supplied Project context, references, and attached files above, and produce the design output directly.`,
 				);
 			}
+			const storedFrame = frameOfRecord(node);
+			let resolved: Array<{
+				id: string;
+				title: string;
+				html: string;
+				frame?: DesignFrame;
+				auditScore?: number;
+			}>;
 			try {
-				extractDesignScreens(reply);
+				resolved = await this.resolveScreens(
+					project,
+					nodeId,
+					storedFrame,
+					reply,
+				);
 			} catch (error) {
-				if (!(error instanceof DesignOutputError)) throw error;
+				if (
+					!(error instanceof DesignOutputError) &&
+					!(error instanceof FigCraftError)
+				) {
+					throw error;
+				}
 				const previous = reply.trim().slice(0, 8_000);
+				const correction =
+					error instanceof FigCraftError
+						? `The previous FigCraft command script failed with: ${error.message}. Fix the JSON commands (or return a complete <!doctype html> document) and return valid output.`
+						: "The previous answer did not contain usable design output. Return either a valid <!-- figcraft: TITLE | WxH --> JSON command block or one complete HTML document beginning with <!doctype html> and ending with </html>.";
 				reply = await run(
-					`${prompt}\n\nThe previous answer did not contain usable HTML. Use the same brief, project references, attached files, and visual inputs above. Return only one complete HTML document beginning with <!doctype html> and ending with </html>. Do not explain, ask questions, or call tools.${previous ? `\n\nPrevious answer to correct:\n${previous}` : ""}`,
+					`${prompt}\n\n${correction} Do not explain, ask questions, or call tools.${previous ? `\n\nPrevious answer to correct:\n${previous}` : ""}`,
+				);
+				resolved = await this.resolveScreens(
+					project,
+					nodeId,
+					storedFrame,
+					reply,
 				);
 			}
-			await this.persist(
+			await this.persistResolved(
 				nodeId,
 				project,
 				node,
 				reply,
+				resolved,
 				mode,
 				Date.now() - startedAt,
 			);
@@ -1053,20 +1120,79 @@ export class DesignService {
 		return output?.output ?? "";
 	}
 
+	private async resolveScreens(
+		project: ProjectRecord,
+		primaryNodeId: string,
+		storedFrame: DesignFrame,
+		reply: string,
+	): Promise<
+		Array<{
+			id: string;
+			title: string;
+			html: string;
+			frame?: DesignFrame;
+			auditScore?: number;
+		}>
+	> {
+		if (hasFigCraftSpec(reply)) {
+			const specs = extractFigCraftScreens(reply);
+			const compiled: Array<{
+				id: string;
+				title: string;
+				html: string;
+				frame?: DesignFrame;
+				auditScore?: number;
+			}> = [];
+			for (let index = 0; index < specs.length; index += 1) {
+				const spec = specs[index];
+				if (!spec) continue;
+				const targetId = index === 0 ? primaryNodeId : randomUUID();
+				const frame = spec.frame ?? storedFrame;
+				const out = await compileFigCraftScreen({
+					projectId: project.id,
+					nodeId: targetId,
+					title: spec.title,
+					width: frame.width,
+					height: frame.height,
+					commands: spec.commands,
+				});
+				compiled.push({
+					id: targetId,
+					title: spec.title,
+					html: out.html,
+					frame,
+					auditScore: out.audit.score,
+				});
+			}
+			if (compiled.length) return compiled;
+		}
+		const screens = extractDesignScreens(reply);
+		return screens.map((screen, index) => ({
+			id: index === 0 ? primaryNodeId : randomUUID(),
+			...screen,
+		}));
+	}
+
 	/**
 	 * Writes the agent reply back to the canvas. A fresh generation may return
 	 * several screens (one node each); a refinement updates the node in place so
 	 * iterating on a design never spawns a duplicate card.
 	 */
-	private async persist(
+	private async persistResolved(
 		nodeId: string,
 		project: ProjectRecord,
 		node: DesignNodeRecord,
 		reply: string,
+		screens: Array<{
+			id: string;
+			title: string;
+			html: string;
+			frame?: DesignFrame;
+			auditScore?: number;
+		}>,
 		mode: "create" | "refine",
 		durationMs: number,
 	) {
-		const screens = extractDesignScreens(reply);
 		const primary = screens[0];
 		if (!primary) throw new Error("Design agent returned no usable document");
 		const model = await this.storedModel(node);
@@ -1093,7 +1219,7 @@ export class DesignService {
 			for (let index = 1; index < screens.length; index += 1) {
 				const screen = screens[index];
 				if (!screen) continue;
-				const id = randomUUID();
+				const id = screen.id;
 				const screenFrame = screen.frame ?? primaryFrame;
 				const screenSize = designNodeSize(screenFrame);
 				await this.store.createNode({
@@ -1117,11 +1243,16 @@ export class DesignService {
 				});
 			}
 		}
+		const baseSummary = designChatSummary(reply, screens);
+		const auditNote =
+			typeof primary.auditScore === "number"
+				? ` (FigCraft Audit: ${Math.round(primary.auditScore)}/100)`
+				: "";
 		await this.store.addMessage({
 			projectId: project.id,
 			nodeId,
 			role: "assistant",
-			text: designChatSummary(reply, screens),
+			text: `${baseSummary}${auditNote}`,
 			model: modelLabel(model),
 			durationMs,
 		});
@@ -1134,6 +1265,7 @@ export class DesignService {
 		model: RuntimeModel | undefined,
 		files?: string[],
 		attachments?: DesignAttachment[],
+		engine?: DesignEngine,
 	): void {
 		void this.store.updateNode(node.id, {
 			status: "queued",
@@ -1148,6 +1280,7 @@ export class DesignService {
 				message,
 				files,
 				attachments,
+				engine,
 			),
 		);
 	}
@@ -1157,6 +1290,7 @@ export class DesignService {
 		input: {
 			message: string;
 			model?: RuntimeModel;
+			engine?: DesignEngine;
 			files?: string[];
 			attachments?: DesignAttachment[];
 		},
@@ -1173,6 +1307,7 @@ export class DesignService {
 		this.generationContext.set(nodeId, {
 			files: input.files ?? [],
 			attachments: input.attachments ?? [],
+			engine: input.engine,
 		});
 		if (recordUser)
 			await this.store.addMessage({
@@ -1190,6 +1325,7 @@ export class DesignService {
 			model,
 			input.files,
 			input.attachments,
+			input.engine,
 		);
 		return { nodeId, status: "queued" };
 	}
@@ -1221,6 +1357,7 @@ export class DesignService {
 				instruction ?? undefined,
 				context?.files,
 				context?.attachments,
+				context?.engine,
 			),
 		);
 		return { nodeId, status: "queued" };
@@ -1237,6 +1374,7 @@ export class DesignService {
 		message: string;
 		nodeId?: string;
 		model?: RuntimeModel;
+		engine?: DesignEngine;
 		files?: string[];
 		attachments?: DesignAttachment[];
 	}): Promise<DesignChatResult> {
@@ -1282,6 +1420,7 @@ export class DesignService {
 							this.generationContext.set(node.id, {
 								files: input.files ?? [],
 								attachments: input.attachments ?? [],
+								engine: input.engine,
 							});
 							this.launchRefine(
 								node,
@@ -1290,6 +1429,7 @@ export class DesignService {
 								model,
 								input.files,
 								input.attachments,
+								input.engine,
 							);
 						}
 						return { kind: "design", nodeId: primary.id, status: "queued" };
@@ -1301,6 +1441,7 @@ export class DesignService {
 						{
 							message,
 							model: input.model,
+							engine: input.engine,
 							files: input.files,
 							attachments: input.attachments,
 						},
@@ -1313,6 +1454,7 @@ export class DesignService {
 						projectId: project.id,
 						brief: message,
 						model: input.model,
+						engine: input.engine,
 						files: input.files,
 						attachments: input.attachments,
 					},
@@ -1584,14 +1726,19 @@ export class DesignService {
 		reply: string,
 		model?: RuntimeModel,
 	): Promise<string> {
-		const screens = extractDesignScreens(reply);
+		const id = randomUUID();
+		const fallbackFrame = frameFromMention(brief) ?? DEFAULT_DESIGN_FRAME;
+		const screens = await this.resolveScreens(
+			project,
+			id,
+			fallbackFrame,
+			reply,
+		);
 		const primary = screens[0];
 		if (!primary) throw new Error("Design agent returned no usable document");
-		const primaryFrame =
-			primary.frame ?? frameFromMention(brief) ?? DEFAULT_DESIGN_FRAME;
+		const primaryFrame = primary.frame ?? fallbackFrame;
 		const size = designNodeSize(primaryFrame);
 		const slot = await this.nextSlot(project.id);
-		const id = randomUUID();
 		await this.store.createNode({
 			id,
 			projectId: project.id,
@@ -1611,7 +1758,7 @@ export class DesignService {
 		for (let index = 1; index < screens.length; index += 1) {
 			const screen = screens[index];
 			if (!screen) continue;
-			const extra = randomUUID();
+			const extra = screen.id;
 			const screenFrame = screen.frame ?? primaryFrame;
 			const screenSize = designNodeSize(screenFrame);
 			await this.store.createNode({
@@ -1639,6 +1786,39 @@ export class DesignService {
 			model: modelLabel(model),
 		});
 		return id;
+	}
+
+	async inspectFigCraft(nodeId: string) {
+		const node = await this.requireNode(nodeId);
+		const status = await getFigCraftStatus();
+		const details = await inspectFigCraftNode(node.projectId, node.id);
+		return {
+			available: status.available,
+			version: status.version,
+			...details,
+		};
+	}
+
+	async fixWithFigCraft(nodeId: string) {
+		const node = await this.requireNode(nodeId);
+		if (this.busy.has(nodeId)) {
+			throw new Error("This design is still generating");
+		}
+		const frame = frameOfRecord(node);
+		const fixed = await auditAndFixFigCraftNode({
+			projectId: node.projectId,
+			nodeId: node.id,
+			title: node.title,
+			width: frame.width,
+			height: frame.height,
+		});
+		await this.store.updateNode(node.id, { html: fixed.html });
+		const updated = await this.requireNode(node.id);
+		return {
+			node: updated,
+			audit: fixed.audit,
+			layers: fixed.layers,
+		};
 	}
 
 	async trace(nodeId: string): Promise<DesignTrace> {

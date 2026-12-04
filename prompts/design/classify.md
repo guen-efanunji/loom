@@ -20,10 +20,11 @@ Examples of DESIGN:
 - "Tambahkan komponen tabel ke screen dashboard."
 - "Redesign halaman onboarding."
 
-Return CHAT for greetings, small talk, questions, explanations, code requests, project discussions, or anything that does not explicitly request a visual design to be created or changed.
+Return CHAT for greetings, small talk, UI/UX consultation or brainstorming ("bingung UI nya", "sarankan konsep"), questions, explanations, code requests, project discussions, or anything that does not explicitly request a visual design to be drawn/generated right now.
 
 Examples of CHAT:
 - "Halo."
+- "Saya ada project aplikasi antrian tapi bingung UI-nya seperti apa, sarankan konsepnya."
 - "Apa fungsi halaman login?"
 - "Bagaimana cara membuat dashboard dengan Svelte?"
 - "Perbaiki bug pada halaman login."

@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Database } from "@loom/db";
+import { defaultFigCraftRoot, findFigCraftCli } from "@loom/orchestrator";
 import {
 	Client,
 	StreamableHTTPClientTransport,
@@ -760,6 +761,37 @@ async function discover(project?: Project) {
 				}),
 			);
 		}
+	}
+	const figcraftBin = findFigCraftCli();
+	if (figcraftBin) {
+		const fcRoot = defaultFigCraftRoot();
+		sources.push({
+			id: "loom:builtin:figcraft",
+			runtime: "loom",
+			scope: "builtin",
+			file: figcraftBin,
+			status: "available",
+		});
+		servers.push({
+			id: "loom:builtin:figcraft",
+			name: "figcraft",
+			runtime: "loom",
+			scope: "builtin",
+			file: figcraftBin,
+			transport: "stdio",
+			enabled: true,
+			command: figcraftBin,
+			args: [
+				"mcp",
+				"--headless",
+				"--automation-read-root",
+				fcRoot,
+				"--automation-write-root",
+				fcRoot,
+			],
+			url: undefined,
+			envKeys: [],
+		});
 	}
 	const clipped = servers.length > serverLimit;
 	return {

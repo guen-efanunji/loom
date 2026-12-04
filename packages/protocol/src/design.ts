@@ -291,12 +291,16 @@ export const designThreadSchema = z.object({
 
 export type DesignThread = z.infer<typeof designThreadSchema>;
 
+export const designEngineSchema = z.enum(["auto", "figcraft", "html"]);
+export type DesignEngine = z.infer<typeof designEngineSchema>;
+
 export const createDesignSchema = z.object({
 	projectId: z.string().min(1),
 	brief: z.string().trim().min(1).max(8000),
 	viewport: designViewportSchema.default("desktop"),
 	frame: designFrameSchema.optional(),
 	model: agentModelRefSchema.optional(),
+	engine: designEngineSchema.optional(),
 	files: z.array(z.string().min(1).max(400)).max(50).default([]),
 	attachments: z.array(designAttachmentSchema).max(10).default([]),
 });
@@ -307,6 +311,7 @@ export const refineDesignSchema = z.object({
 	message: z.string().trim().min(1).max(8000),
 	frame: designFrameSchema.optional(),
 	model: agentModelRefSchema.optional(),
+	engine: designEngineSchema.optional(),
 	files: z.array(z.string().min(1).max(400)).max(50).default([]),
 	attachments: z.array(designAttachmentSchema).max(10).default([]),
 });
@@ -319,6 +324,7 @@ export const chatDesignSchema = z.object({
 	nodeId: z.string().optional(),
 	frame: designFrameSchema.optional(),
 	model: agentModelRefSchema.optional(),
+	engine: designEngineSchema.optional(),
 	files: z.array(z.string().min(1).max(400)).max(50).default([]),
 	attachments: z.array(designAttachmentSchema).max(10).default([]),
 });

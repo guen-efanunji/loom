@@ -3178,3 +3178,4 @@ export function combineHooks(
 export * from "./automation";
 export * from "./commands";
 export * from "./design";
+export * from "./figcraft";

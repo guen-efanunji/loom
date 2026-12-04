@@ -6,6 +6,7 @@
 		Frame,
 		Layers,
 		LoaderCircle,
+		MessageSquare,
 		Monitor,
 		Moon,
 		MousePointerClick,
@@ -17,6 +18,7 @@
 		Sun,
 		Trash2,
 		Upload,
+		WandSparkles,
 		X,
 		ZoomIn,
 		ZoomOut,
@@ -29,12 +31,17 @@
 	import { Button } from "$lib/components/ui/button";
 	import { Input } from "$lib/components/ui/input";
 	import * as Popover from "$lib/components/ui/popover/index.js";
+	import * as Tabs from "$lib/components/ui/tabs";
 	import {
 		type DesignActivity,
+		type DesignFigCraftDetails,
 		type DesignMessage,
 		type DesignNode,
+		type FigCraftLayerSummary,
+		type FigCraftStatus,
 		daemon,
 	} from "$lib/daemon";
+	import FigCraftInspector from "./FigCraftInspector.svelte";
 	import Composer from "./chat/Composer.svelte";
 	import Markdown from "./chat/Markdown.svelte";
 	import QuestionCard from "./chat/QuestionCard.svelte";
@@ -96,6 +103,17 @@
 	let railOpen = $state(true);
 	/** Design chat visibility; collapsible, becomes a drawer below xl. */
 	let chatOpen = $state(true);
+	let railTab = $state<"nodes" | "figcraft">("nodes");
+	let engineMode = $state<"auto" | "figcraft" | "html">("auto");
+	let figcraftStatus = $state<FigCraftStatus>({
+		available: false,
+		binaryPath: null,
+		version: null,
+	});
+	let figcraftDetailsByNode = $state<Record<string, DesignFigCraftDetails>>({});
+	let figcraftLoadingId = $state("");
+	let nodePreviewMode = $state<Record<string, "html" | "svg">>({});
+	let figcraftSvgUrls = $state<Record<string, string>>({});
 	let disposed = false;
 	let timer: ReturnType<typeof setTimeout>;
 	/** Marquee drag box (surface coordinates) while rubber-band selecting. */
@@ -502,6 +520,17 @@ window.parent.postMessage({loom:"design-picker-ready",id:ID},"*");})();<\/script
 		if (typeof localStorage !== "undefined")
 			model = localStorage.getItem("loom.design.model") ?? "";
 		window.addEventListener("message", onDesignMessage);
+		void daemon
+			.getFigCraftStatus()
+			.then((status) => {
+				if (!disposed) {
+					figcraftStatus = status;
+					if (status.available && engineMode === "auto") {
+						engineMode = "figcraft";
+					}
+				}
+			})
+			.catch(() => {});
 		schedule();
 		if (typeof window !== "undefined") {
 			if (window.matchMedia("(max-width: 1279px)").matches) chatOpen = false;
@@ -513,7 +542,58 @@ window.parent.postMessage({loom:"design-picker-ready",id:ID},"*");})();<\/script
 		disposed = true;
 		clearTimeout(timer);
 		window.removeEventListener("message", onDesignMessage);
+		for (const url of Object.values(figcraftSvgUrls)) {
+			URL.revokeObjectURL(url);
+		}
 	});
+
+	async function loadFigCraftForNode(nodeId: string, force = false) {
+		if (!nodeId) return;
+		if (!force && figcraftDetailsByNode[nodeId]?.hasArtifact) return;
+		figcraftLoadingId = nodeId;
+		try {
+			const details = await daemon.getDesignFigCraft(nodeId);
+			figcraftDetailsByNode = {
+				...figcraftDetailsByNode,
+				[nodeId]: details,
+			};
+			if (details.hasArtifact) {
+				const blob = await daemon.fetchDesignFigCraftBlob(nodeId, "svg");
+				const nextUrl = URL.createObjectURL(blob);
+				const prevUrl = figcraftSvgUrls[nodeId];
+				if (prevUrl) URL.revokeObjectURL(prevUrl);
+				figcraftSvgUrls = { ...figcraftSvgUrls, [nodeId]: nextUrl };
+			}
+		} catch {
+			// Ignore transient FigCraft metadata errors.
+		} finally {
+			if (figcraftLoadingId === nodeId) figcraftLoadingId = "";
+		}
+	}
+
+	$effect(() => {
+		const sel = selected;
+		if (sel && sel.status === "ready") {
+			void loadFigCraftForNode(sel.id);
+		}
+	});
+
+	function handleFigCraftNodeUpdated(updated: DesignNode) {
+		nodes = nodes.map((item) => (item.id === updated.id ? updated : item));
+		void loadFigCraftForNode(updated.id, true);
+	}
+
+	function handleSelectLayerForRefine(layer: FigCraftLayerSummary) {
+		const sel = selected;
+		if (!sel) return;
+		refiningNodeId = sel.id;
+		selectedByUser = true;
+		follow = true;
+		draft = `Refine layer "${layer.name}" (${layer.type}, ${layer.width}x${layer.height}px) on "${sel.title}" — keep unaffected layers intact.\n\nChanges: `;
+		void tick().then(() => {
+			document.getElementById("design-composer-input")?.focus();
+		});
+	}
 
 	$effect(() => {
 		if (typeof localStorage === "undefined" || !model) return;
@@ -643,6 +723,7 @@ window.parent.postMessage({loom:"design-picker-ready",id:ID},"*");})();<\/script
 			const result = await daemon.designChat(projectId, {
 				message: text,
 				...(target ? { nodeId: target.id } : {}),
+				engine: engineMode,
 				files: input.files,
 				attachments: toAttachments(input.attachments),
 				...(modelRef() ? { model: modelRef() } : {}),
@@ -794,6 +875,7 @@ window.parent.postMessage({loom:"design-picker-ready",id:ID},"*");})();<\/script
 					width: node.frameWidth || frameOf(node).width,
 					height: node.frameHeight || frameOf(node).height,
 				},
+				engine: engineMode,
 				...(modelRef() ? { model: modelRef() } : {}),
 			});
 			selectedId = result.nodeId;
@@ -1239,26 +1321,54 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					onclick={() => (railOpen = false)}><X size={14} /></Button
 				>
 			</div>
-			<div class="flex items-center justify-between px-4 py-3">
-				<p
-					class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-				>
-					Design nodes
-				</p>
-				<Badge variant="outline">{nodes.length}</Badge>
+			<div class="border-b px-3 py-2">
+				<Tabs.Root bind:value={railTab}>
+					<Tabs.List class="grid w-full grid-cols-2">
+						<Tabs.Trigger value="nodes" class="text-xs">
+							Nodes ({nodes.length})
+						</Tabs.Trigger>
+						<Tabs.Trigger value="figcraft" class="gap-1 text-xs">
+							<Sparkles size={11} />
+							FigCraft
+						</Tabs.Trigger>
+					</Tabs.List>
+				</Tabs.Root>
 			</div>
-			<div class="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-				{#if !nodes.length}
+			<div class="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3">
+				{#if railTab === "figcraft"}
+					{#if selected}
+						<FigCraftInspector
+							node={selected}
+							details={figcraftDetailsByNode[selected.id] ?? null}
+							loading={figcraftLoadingId === selected.id}
+							previewMode={nodePreviewMode[selected.id] ?? "html"}
+							onPreviewModeChange={(mode) => {
+								nodePreviewMode = { ...nodePreviewMode, [selected.id]: mode };
+							}}
+							onNodeUpdated={handleFigCraftNodeUpdated}
+							onSelectLayerForRefine={handleSelectLayerForRefine}
+						/>
+					{:else}
+						<div class="rounded-lg border border-dashed p-4 text-center">
+							<Sparkles size={18} class="mx-auto mb-2 text-muted-foreground" />
+							<p class="text-xs text-muted-foreground">
+								Pilih salah satu node di canvas untuk melihat FigCraft Audit,
+								Layer Tree, dan ekspor `.figcraft` / SVG / PNG.
+							</p>
+						</div>
+					{/if}
+				{:else if !nodes.length}
 					<div class="rounded-lg border border-dashed p-4 text-center">
 						<Sparkles size={18} class="mx-auto mb-2 text-muted-foreground" />
 						<p class="text-xs text-muted-foreground">
-							No nodes yet. Describe a screen in the chat to generate your first
-							UI.
+							Belum ada node. Konsultasi di chat atau pilih starter di canvas
+							untuk membuat UI pertama Anda.
 						</p>
 					</div>
 				{:else}
-					<div class="space-y-1">
+					<div class="flex flex-col gap-1">
 						{#each nodes as node (node.id)}
+							{@const fcInfo = figcraftDetailsByNode[node.id]}
 							<Button
 								variant="ghost"
 								class={`h-auto w-full justify-start gap-2 rounded-md px-2 py-2 text-left ${node.id === selectedId ? "bg-accent text-accent-foreground" : "hover:bg-accent/50"}`}
@@ -1271,11 +1381,18 @@ Dialogs handle their own Escape, so skip while one is open. -->
 									<span class="block truncate text-xs font-medium"
 										>{node.title}</span
 									>
-									<span class="block text-[11px] text-muted-foreground"
-										>{statusLabel(node.status)}{node.durationMs
-											? ` · ${durationLabel(node.durationMs).replace("Worked for ", "")}`
-											: ""}</span
-									>
+									<span class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+										<span
+											>{statusLabel(node.status)}{node.durationMs
+												? ` · ${durationLabel(node.durationMs).replace("Worked for ", "")}`
+												: ""}</span
+										>
+										{#if fcInfo?.hasArtifact && fcInfo.audit}
+											<Badge variant="outline" class="h-4 px-1 font-mono text-[9px]">
+												FC {Math.round(fcInfo.audit.score)}
+											</Badge>
+										{/if}
+									</span>
 								</span>
 								<ChevronRight size={13} class="text-muted-foreground" />
 							</Button>
@@ -1303,6 +1420,35 @@ Dialogs handle their own Escape, so skip while one is open. -->
 			<p class="min-w-0 flex-1 truncate text-sm font-medium">
 				{projectName || "Design"} · Design canvas
 			</p>
+			{#if figcraftStatus.available}
+				<Badge
+					variant="outline"
+					class="hidden gap-1.5 font-normal sm:inline-flex"
+					title={figcraftStatus.binaryPath ?? "FigCraft Engine"}
+				>
+					<span class="size-1.5 rounded-full bg-emerald-400"></span>
+					FigCraft {figcraftStatus.version?.replace(/^figcraft-cli\s+/i, "v") ?? "Ready"}
+				</Badge>
+				<div
+					class="hidden items-center rounded-md border p-0.5 md:flex"
+					title="Pilih engine pembuatan desain"
+				>
+					<button
+						type="button"
+						class={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${engineMode !== "html" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:text-foreground"}`}
+						onclick={() => (engineMode = "figcraft")}
+					>
+						FigCraft
+					</button>
+					<button
+						type="button"
+						class={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${engineMode === "html" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:text-foreground"}`}
+						onclick={() => (engineMode = "html")}
+					>
+						HTML
+					</button>
+				</div>
+			{/if}
 			<Button
 				variant="ghost"
 				size="icon"
@@ -1330,6 +1476,13 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					onclick={() => (theme = "dark")}><Moon size={13} /></Button
 				>
 			</div>
+			<Button
+				variant="ghost"
+				size="icon"
+				class="size-7 xl:hidden"
+				aria-label={chatOpen ? "Hide design chat" : "Show design chat"}
+				onclick={() => (chatOpen = !chatOpen)}><MessageSquare size={14} /></Button
+			>
 		</div>
 		<div
 			bind:this={surface}
@@ -1348,20 +1501,94 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					<LoaderCircle size={17} class="animate-spin" />Loading canvas…
 				</div>
 			{:else if !nodes.length}
-				<div class="flex h-full items-center justify-center p-8">
+				<div class="flex h-full items-center justify-center p-6 sm:p-8">
 					<div
-						class="max-w-md rounded-xl border border-dashed bg-card/60 p-8 text-center"
+						data-canvas-ui
+						class="flex w-full max-w-2xl flex-col gap-5 rounded-2xl border border-dashed border-border bg-card/70 p-6 sm:p-8"
 					>
-						<Sparkles size={22} class="mx-auto mb-3 text-teal-300" />
-						<h2 class="text-base font-medium">
-							Design a screen with your model
-						</h2>
-						<p class="mt-2 text-sm text-muted-foreground">
-							Write a brief in the chat panel — for example “landing page for a
-							specialty coffee roaster with menu and order form” — and Loom
-							renders the result as a canvas node.
-						</p>
-						{#if error}<p role="alert" class="mt-3 text-xs text-destructive">
+						<div class="flex flex-col items-center gap-2 text-center">
+							<div
+								class="flex size-11 items-center justify-center rounded-full border border-border bg-background"
+							>
+								<Sparkles size={20} class="text-teal-300" />
+							</div>
+							<h2 class="text-base font-semibold">
+								UI/UX Studio {projectName ? `· ${projectName}` : ""}
+							</h2>
+							<p class="max-w-lg text-xs leading-relaxed text-muted-foreground">
+								Bingung menentukan tampilan UI project Anda? Konsultasikan lewat
+								chat di sebelah kanan, atau pilih salah satu starter di bawah agar
+								{figcraftStatus.available ? " FigCraft & AI" : " AI"} langsung
+								menyusun konsep dan contoh layarnya di canvas Loom ini.
+							</p>
+						</div>
+
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+							<button
+								type="button"
+								class="flex flex-col items-start gap-1.5 rounded-xl border border-border bg-background/70 p-3.5 text-left transition-colors hover:border-primary/60 hover:bg-accent/40"
+								disabled={sending}
+								onclick={() => {
+									chatOpen = true;
+									void handleSend({
+										text: `Saya punya project "${projectName || "aplikasi ini"}" tapi belum tahu UI/UX-nya seperti apa. Tolong analisa konteks project saya, sarankan 3 konsep layar utama beserta fungsi masing-masing, lalu tanyakan jika ada preferensi gaya.`,
+										files: [],
+									});
+								}}
+							>
+								<span class="flex items-center gap-1.5 text-xs font-semibold">
+									<MessageSquare size={13} class="text-teal-400" />
+									Konsultasi UI/UX
+								</span>
+								<span class="text-[11px] leading-snug text-muted-foreground">
+									Analisa project dan dapatkan saran konsep layar sebelum dibuat.
+								</span>
+							</button>
+
+							<button
+								type="button"
+								class="flex flex-col items-start gap-1.5 rounded-xl border border-border bg-background/70 p-3.5 text-left transition-colors hover:border-primary/60 hover:bg-accent/40"
+								disabled={sending}
+								onclick={() => {
+									chatOpen = true;
+									void handleSend({
+										text: `Buatkan contoh UI/UX lengkap yang rapi dan presisi untuk alur utama project "${projectName || "ini"}" (halaman utama, daftar/status live, dan form input utama).`,
+										files: [],
+									});
+								}}
+							>
+								<span class="flex items-center gap-1.5 text-xs font-semibold">
+									<WandSparkles size={13} class="text-teal-400" />
+									Buat Contoh Utama
+								</span>
+								<span class="text-[11px] leading-snug text-muted-foreground">
+									Langsung generate beberapa layar utama di canvas dengan auto-layout.
+								</span>
+							</button>
+
+							<button
+								type="button"
+								class="flex flex-col items-start gap-1.5 rounded-xl border border-border bg-background/70 p-3.5 text-left transition-colors hover:border-primary/60 hover:bg-accent/40"
+								disabled={sending}
+								onclick={() => {
+									chatOpen = true;
+									void handleSend({
+										text: `Buatkan 2 contoh desain yang konsisten untuk project "${projectName || "ini"}": 1 layar Desktop (1440x900) dan 1 layar Mobile (390x844).`,
+										files: [],
+									});
+								}}
+							>
+								<span class="flex items-center gap-1.5 text-xs font-semibold">
+									<Monitor size={13} class="text-teal-400" />
+									Desktop + Mobile
+								</span>
+								<span class="text-[11px] leading-snug text-muted-foreground">
+									Bandingkan tampilan web dan mobile berdampingan di canvas.
+								</span>
+							</button>
+						</div>
+
+						{#if error}<p role="alert" class="text-center text-xs text-destructive">
 								{error}
 							</p>{/if}
 					</div>
@@ -1424,22 +1651,35 @@ Dialogs handle their own Escape, so skip while one is open. -->
 									: 'border-muted-foreground/25'}"
 							>
 								{#if node.html}
-									<div
-										class="absolute origin-top-left {elementPick === node.id
-											? 'pointer-events-auto'
-											: 'pointer-events-none'}"
-										style={frameStyle(node)}
-									>
-										<iframe
-											title={`${node.title} preview`}
-											id={`design-iframe-${safeFrameId(node.id)}`}
-											srcdoc={measureSrcdoc(node.id, node.html)}
-											sandbox="allow-scripts"
-											class="size-full border-0"
-											loading="lazy"
-											tabindex="-1"
-										></iframe>
-									</div>
+									{#if (nodePreviewMode[node.id] ?? "html") === "svg" && figcraftSvgUrls[node.id]}
+										<div
+											class="absolute origin-top-left pointer-events-none bg-white"
+											style={frameStyle(node)}
+										>
+											<img
+												src={figcraftSvgUrls[node.id]}
+												alt={`${node.title} FigCraft SVG preview`}
+												class="size-full object-contain"
+											/>
+										</div>
+									{:else}
+										<div
+											class="absolute origin-top-left {elementPick === node.id
+												? 'pointer-events-auto'
+												: 'pointer-events-none'}"
+											style={frameStyle(node)}
+										>
+											<iframe
+												title={`${node.title} preview`}
+												id={`design-iframe-${safeFrameId(node.id)}`}
+												srcdoc={measureSrcdoc(node.id, node.html)}
+												sandbox="allow-scripts"
+												class="size-full border-0"
+												loading="lazy"
+												tabindex="-1"
+											></iframe>
+										</div>
+									{/if}
 									{#if node.id === selectedId}
 										<button
 											type="button"
@@ -1719,6 +1959,30 @@ Dialogs handle their own Escape, so skip while one is open. -->
 						><Monitor size={12} /><span class="hidden sm:inline">Preview</span
 						></Button
 					>
+					{#if figcraftDetailsByNode[selected.id]?.hasArtifact}
+						<Button
+							variant={nodePreviewMode[selected.id] === "svg" ? "secondary" : "ghost"}
+							size="sm"
+							class="h-7 gap-1.5 text-[11px]"
+							title="Beralih antara Interactive DOM dan render vektor FigCraft"
+							onclick={() => {
+								const next =
+									(nodePreviewMode[selected.id] ?? "html") === "svg"
+										? "html"
+										: "svg";
+								nodePreviewMode = { ...nodePreviewMode, [selected.id]: next };
+								if (next === "svg") {
+									railOpen = true;
+									railTab = "figcraft";
+								}
+							}}
+						>
+							<WandSparkles size={12} />
+							<span class="hidden sm:inline">
+								{nodePreviewMode[selected.id] === "svg" ? "DOM" : "FigCraft SVG"}
+							</span>
+						</Button>
+					{/if}
 					<Button
 						variant="ghost"
 						size="sm"
@@ -1797,13 +2061,13 @@ Dialogs handle their own Escape, so skip while one is open. -->
 					<p
 						class="rounded-lg border border-dashed p-4 text-xs leading-5 text-muted-foreground"
 					>
-						Chat with the design agent. Say hi, ask about your project, or ask
-						it to build something — “design a checkout flow for a coffee
-						subscription”. It only draws a canvas node when you ask for a
-						screen.
+						Konsultasikan konsep UI/UX project Anda di sini (misal: “saya ada
+						project aplikasi antrian, bingung UI-nya seperti apa”) atau langsung
+						minta dibuatkan contoh layarnya
+						{figcraftStatus.available ? " menggunakan FigCraft." : "."}
 					</p>
 				{/if}
-				{#each threadMessages as message (message.id)}
+				{#each threadMessages as message, msgIndex (message.id)}
 					{#if message.role === "user"}
 						<div
 							class="ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-3 py-2 text-sm text-primary-foreground"
@@ -1829,6 +2093,22 @@ Dialogs handle their own Escape, so skip while one is open. -->
 								>
 									<Markdown text={message.text} />
 								</div>
+								{#if message.nodeId === null && msgIndex === threadMessages.length - 1 && !sending && !busyNodes.length}
+									<div class="mt-2 flex flex-wrap gap-1.5">
+										<Button
+											size="xs"
+											variant="secondary"
+											onclick={() =>
+												void handleSend({
+													text: "Berdasarkan diskusi dan saran konsep UI di atas, buatkan contoh desain layarnya sekarang di canvas.",
+													files: [],
+												})}
+										>
+											<WandSparkles data-icon="inline-start" />
+											Buatkan Contoh Layar di Canvas
+										</Button>
+									</div>
+								{/if}
 								{#if message.durationMs}<p
 										class="mt-1 text-[11px] text-muted-foreground"
 									>
